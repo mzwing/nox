@@ -367,22 +367,26 @@ mod tests {
     fn packages() {
         let _guard = ENV_LOCK.lock();
         let packages_dir = narra_src().join("testdata/packages");
+        let has_narrac = Command::new("narrac").arg("--version").output().is_ok();
         let mut targets: Vec<PathBuf> = sorted_dirs(&packages_dir)
             .into_iter()
             .filter(|dir| {
                 let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 !matches!(name, "c-packages" | "c-sources" | "errors" | "outside_nra")
+                    && (has_narrac || name != "workspaces")
             })
             .collect();
-        targets.extend(sorted_dirs(&packages_dir.join("errors")));
-        for rel in [
-            "c-packages/upstream_in_root/root/app",
-            "c-packages/upstream_without_tag/root/app",
-            "c-sources/failure/root",
-            "c-sources/spaces/root",
-        ] {
-            targets.push(packages_dir.join(rel));
+        if has_narrac {
+            targets.extend(sorted_dirs(&packages_dir.join("errors")));
+            for rel in [
+                "c-packages/upstream_in_root/root/app",
+                "c-packages/upstream_without_tag/root/app",
+                "c-sources/failure/root",
+            ] {
+                targets.push(packages_dir.join(rel));
+            }
         }
+        targets.push(packages_dir.join("c-sources/spaces/root"));
         targets.push(narra_src().join("selfhost"));
         targets.push(narra_src().join("selfhost/tests"));
 
@@ -391,7 +395,6 @@ mod tests {
             targets.push(unimusic_app);
         }
 
-        let has_narrac = Command::new("narrac").arg("--version").output().is_ok();
         run_suite(
             "packages",
             &targets,

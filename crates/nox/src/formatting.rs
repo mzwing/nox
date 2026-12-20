@@ -95,7 +95,14 @@ pub(crate) fn discover_fmt_config(path: &str) -> Result<(FmtConfig, Option<Strin
 pub(crate) fn canonical_parent(path: &Path) -> Option<PathBuf> {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .map(|parent| fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()))
+        .map(|parent| {
+            let resolved = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+            if cfg!(windows) {
+                PathBuf::from(uri::clean_windows_path(&resolved.to_string_lossy()))
+            } else {
+                resolved
+            }
+        })
 }
 
 pub(crate) fn load_fmt_config_file(path: &Path) -> Result<(FmtConfig, Option<String>), String> {

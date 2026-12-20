@@ -165,6 +165,10 @@ mod tests {
 
     #[test]
     fn diff_decls_matches_narrac() {
+        if Command::new("narrac").arg("--version").output().is_err() {
+            println!("declsdump: skipped (narrac not on PATH)");
+            return;
+        }
         let packages_dir = narra_src().join("testdata/packages");
         let mut targets: Vec<PathBuf> = sorted_dirs(&packages_dir)
             .into_iter()

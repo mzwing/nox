@@ -236,6 +236,17 @@ fn lint_single_file(
     Ok(())
 }
 
+fn canonical_target_path(path: &Path) -> (PathBuf, String) {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let abs_str = uri::clean_windows_path(&resolved.to_string_lossy());
+    let abs = if cfg!(windows) {
+        PathBuf::from(&abs_str)
+    } else {
+        resolved
+    };
+    (abs, abs_str)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "runs per-file lint and optional autofix passes preserving CLI tallies"
@@ -251,8 +262,7 @@ fn run_lint_per_file(
     total_fixed: &mut usize,
 ) -> Result<(), String> {
     for path in files {
-        let abs = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        let abs_str = abs.to_string_lossy().into_owned();
+        let (abs, abs_str) = canonical_target_path(path);
         let pkg_dir = project::find_package_directory(&abs_str);
         lint_single_file(
             host,
@@ -291,8 +301,7 @@ fn run_lint_batched(
     let mut targets = Vec::with_capacity(files.len());
 
     for path in files {
-        let abs = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        let abs_str = abs.to_string_lossy().into_owned();
+        let (abs, abs_str) = canonical_target_path(path);
         let pkg_dir = project::find_package_directory(&abs_str);
         if let Some(dir) = &pkg_dir {
             if !pkg_configs.contains_key(dir) {
@@ -656,8 +665,7 @@ fn run_fmt(opts: FmtCliOptions) -> ExitCode {
 
     let mut needs_format = false;
     for path in files {
-        let abs = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        let abs_str = abs.to_string_lossy();
+        let (_, abs_str) = canonical_target_path(&path);
         let (config, config_dir) = match &explicit_config {
             Some((cfg, dir)) => (cfg.clone(), dir.clone()),
             None => match formatting::discover_fmt_config(&abs_str) {

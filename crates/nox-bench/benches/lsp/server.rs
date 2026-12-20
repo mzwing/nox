@@ -164,6 +164,12 @@ impl Server {
         self.wait_response(id)?;
         self.notify("exit", &Value::Null)?;
         self.stdin.take();
+        self.reap_peak_rss()
+    }
+
+    fn reap_peak_rss(&mut self) -> io::Result<u64> {
+        #[cfg(not(unix))]
+        self.child.wait()?;
         let peak = peak_rss(&self.child)?;
         self.reaped = true;
         Ok(peak)
@@ -216,6 +222,7 @@ fn read_frame(reader: &mut impl io::BufRead) -> io::Result<Option<Value>> {
     Ok(Some(serde_json::from_slice(&body)?))
 }
 
+#[cfg(unix)]
 fn peak_rss(child: &Child) -> io::Result<u64> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     let mut status = 0;
@@ -233,4 +240,51 @@ fn peak_rss(child: &Child) -> io::Result<u64> {
     } else {
         peak * 1024
     })
+}
+
+#[cfg(windows)]
+fn peak_rss(child: &Child) -> io::Result<u64> {
+    use std::ffi::c_void;
+    use std::mem::MaybeUninit;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    #[expect(dead_code, reason = "Win32 PROCESS_MEMORY_COUNTERS layout")]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            ppsmem_counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+
+    let size = u32::try_from(size_of::<ProcessMemoryCounters>()).map_err(io::Error::other)?;
+    let mut counters = MaybeUninit::<ProcessMemoryCounters>::zeroed();
+    // SAFETY: child owns an open process handle, and counters points to size writable bytes
+    let ok = unsafe { K32GetProcessMemoryInfo(child.as_raw_handle(), counters.as_mut_ptr(), size) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: K32GetProcessMemoryInfo returned nonzero, so it initialized counters
+    let counters = unsafe { counters.assume_init() };
+    u64::try_from(counters.peak_working_set_size).map_err(io::Error::other)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn peak_rss(_child: &Child) -> io::Result<u64> {
+    Ok(0)
 }

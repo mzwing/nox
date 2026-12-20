@@ -76,10 +76,13 @@ jobs:
       run:
         shell: bash
 
-    env:
-      NARRA_SRC: ${{ github.workspace }}/narra-src
-
     steps:
+      - name: Configure Git and environment
+        run: |
+          git config --system core.autocrlf false
+          git config --system core.symlinks true
+          printf 'NARRA_SRC=%s/narra-src\n' "${GITHUB_WORKSPACE//\\//}" >> "${GITHUB_ENV}"
+
       - name: Checkout
         uses: actions/checkout@v7
 

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -380,7 +381,7 @@ impl AnalysisHost {
     }
 
     fn upsert_document(&mut self, uri: String, version: i32, text: Arc<str>) {
-        let path = uri::uri_to_path(&uri);
+        let path = uri::uri_to_path(&uri).map(|p| clean_path_key(&p).into_owned());
         let hash = content_hash(&text);
         let snapshot = DocumentSnapshot {
             uri: uri.clone(),
@@ -509,7 +510,9 @@ impl Analysis {
     /// Returns the open document snapshot matching filesystem `path`, if any
     #[must_use]
     pub fn document_by_path(&self, path: &str) -> Option<&DocumentSnapshot> {
-        self.inner.documents_by_path.get(path)
+        self.inner
+            .documents_by_path
+            .get(clean_path_key(path).as_ref())
     }
 
     /// Iterates over all open document snapshots captured by this snapshot
@@ -531,14 +534,15 @@ impl Analysis {
     }
 
     fn read_path_result(&self, path: &str) -> Result<Arc<str>, String> {
-        if let Some(doc) = self.inner.documents_by_path.get(path) {
+        let key = clean_path_key(path);
+        if let Some(doc) = self.inner.documents_by_path.get(key.as_ref()) {
             return Ok(Arc::clone(&doc.text));
         }
-        let cell = snapshot_cell(&self.inner.disk_files, path);
+        let cell = snapshot_cell(&self.inner.disk_files, key.as_ref());
         cell.get_or_init(|| {
-            std::fs::read_to_string(path)
+            std::fs::read_to_string(key.as_ref())
                 .map(Arc::from)
-                .map_err(|error| format!("{path}: {error}"))
+                .map_err(|error| format!("{key}: {error}"))
         })
         .clone()
     }
@@ -1221,6 +1225,19 @@ impl Analysis {
     }
 }
 
+fn clean_path_key(path: &str) -> Cow<'_, str> {
+    if cfg!(windows) {
+        let stripped = uri::strip_verbatim_drive(path);
+        if stripped.contains('\\') {
+            Cow::Owned(stripped.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(stripped)
+        }
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1314,7 +1331,7 @@ mod tests {
 
     #[test]
     fn package_load_uses_overlay_and_keeps_unchanged_module_ids() {
-        let narra_src = std::env::var("NARRA_SRC").expect("NARRA_SRC");
+        let narra_src = uri::clean_windows_path(&std::env::var("NARRA_SRC").expect("NARRA_SRC"));
         let pkg_dir = format!("{narra_src}/testdata/lsp/nav_symbols");
         let main_path = format!("{pkg_dir}/src/main.nra");
         let text_path = format!("{pkg_dir}/src/text.nra");
@@ -1384,7 +1401,7 @@ mod tests {
 
     #[test]
     fn declare_package_preserves_interface_hash_on_body_edit_and_cancels() {
-        let narra_src = std::env::var("NARRA_SRC").expect("NARRA_SRC");
+        let narra_src = uri::clean_windows_path(&std::env::var("NARRA_SRC").expect("NARRA_SRC"));
         let pkg_dir = format!("{narra_src}/testdata/lsp/nav_symbols");
         let text_path = format!("{pkg_dir}/src/text.nra");
         let text_uri = uri::path_to_uri(&text_path);

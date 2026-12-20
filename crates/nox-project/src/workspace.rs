@@ -54,7 +54,7 @@ pub fn make_absolute(path: &str) -> String {
 }
 
 fn get_parent_directory(path: &str) -> String {
-    if path.starts_with('/') {
+    if Path::new(path).is_absolute() {
         return textops::path_dirname(path).to_owned();
     }
     // `a/b` gives `a`, `a` gives `.`, `.` gives `..` and `..` gives `../..`

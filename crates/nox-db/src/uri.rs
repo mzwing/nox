@@ -1,5 +1,6 @@
 //! File URIs and UTF-8 / UTF-16 position helpers, ported from `tools/lspserver.nra`
 
+pub use nox_project::textops::{clean_windows_path, strip_verbatim_drive};
 pub use nox_syntax::line_index::{PositionEncoding, count_units, offset_at};
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
@@ -78,16 +79,38 @@ pub fn uri_to_path(uri: &str) -> Option<String> {
     if path.contains('\0') {
         return None;
     }
+    let bytes = path.as_bytes();
+    if cfg!(windows)
+        && bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && (bytes.len() == 3 || bytes[3] == b'/')
+    {
+        return Some(path[1..].to_owned());
+    }
     Some(path)
 }
 
 /// Encodes a filesystem path as a percent-escaped `file://` URI
 #[must_use]
 pub fn path_to_uri(path: &str) -> String {
-    let mut uri = String::with_capacity(path.len() + 7);
-    uri.push_str("file://");
-    for &byte in path.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'/' | b'_' | b'~') {
+    let path = strip_verbatim_drive(path);
+    let bytes = path.as_bytes();
+    let has_drive =
+        cfg!(windows) && bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let mut uri = String::with_capacity(path.len() + if has_drive { 8 } else { 7 });
+    uri.push_str(if has_drive { "file:///" } else { "file://" });
+    for (index, &raw) in bytes.iter().enumerate() {
+        let byte = if cfg!(windows) && raw == b'\\' {
+            b'/'
+        } else {
+            raw
+        };
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'/' | b'_' | b'~')
+            || (has_drive && index == 1)
+        {
             uri.push(char::from(byte));
         } else {
             uri.push('%');

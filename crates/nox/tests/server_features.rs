@@ -116,7 +116,7 @@ fn temp_dir(name: &str) -> TempDir {
 }
 
 fn path_to_uri(path: &Path) -> String {
-    format!("file://{}", path.to_string_lossy())
+    nox_db::uri::path_to_uri(&path.to_string_lossy())
 }
 
 #[cfg(test)]

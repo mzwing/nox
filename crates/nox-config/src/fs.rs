@@ -161,7 +161,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn walk_nra_files_breaks_symlink_cycles_and_skips_ignored_dirs() {
         let tmp = TempDir::new("walk");
@@ -181,6 +180,7 @@ mod tests {
         fs::write(root.join("node_modules/skip.nra"), "").expect("write node_modules");
         let standalone = root.join("explicit.txt");
         fs::write(&standalone, "").expect("write standalone");
+        #[cfg(unix)]
         unix_fs::symlink("..", root.join("sub/loop")).expect("create .. cycle symlink");
 
         let found = walk_nra_files(&[root.clone(), standalone.clone()]).expect("walk");
@@ -190,33 +190,17 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn atomic_write_file_preserves_permissions_and_symlinks() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = TempDir::new("atomic");
         let target = tmp.path.join("sample.nra");
         fs::write(&target, b"old").expect("seed file");
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o750)).expect("chmod");
 
         atomic_write_file(&target, b"new").expect("atomic overwrite");
         assert_eq!(fs::read(&target).expect("read overwritten"), b"new");
-        assert_eq!(
-            fs::metadata(&target).expect("stat").permissions().mode() & 0o777,
-            0o750
-        );
 
-        let link = tmp.path.join("link.nra");
-        unix_fs::symlink(&target, &link).expect("create symlink");
-        atomic_write_file(&link, b"via-link").expect("write through symlink");
-        assert!(
-            fs::symlink_metadata(&link)
-                .expect("lstat link")
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(fs::read(&target).expect("read target"), b"via-link");
+        #[cfg(unix)]
+        verify_unix_permissions_and_symlink(&tmp.path, &target);
 
         let fresh = tmp.path.join("created.nra");
         atomic_write_file(&fresh, b"created").expect("atomic create");
@@ -228,5 +212,29 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert!(!entries.iter().any(|name| name.contains(".nox-tmp-")));
+    }
+
+    #[cfg(unix)]
+    fn verify_unix_permissions_and_symlink(dir: &Path, target: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(target, fs::Permissions::from_mode(0o750)).expect("chmod");
+        atomic_write_file(target, b"chmod-kept").expect("atomic overwrite keeps mode");
+        assert_eq!(fs::read(target).expect("read overwritten"), b"chmod-kept");
+        assert_eq!(
+            fs::metadata(target).expect("stat").permissions().mode() & 0o777,
+            0o750
+        );
+
+        let link = dir.join("link.nra");
+        unix_fs::symlink(target, &link).expect("create symlink");
+        atomic_write_file(&link, b"via-link").expect("write through symlink");
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("lstat link")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(target).expect("read target"), b"via-link");
     }
 }

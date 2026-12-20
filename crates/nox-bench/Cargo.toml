@@ -16,9 +16,11 @@ harness = false
 bench = false
 
 [dev-dependencies]
-libc.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true

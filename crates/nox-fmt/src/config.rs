@@ -577,9 +577,28 @@ pub fn load_fmt_config_file(path: &Path) -> Result<FmtConfig, String> {
     parse_fmt_config_auto(&text, file_name)
 }
 
-fn normalize_path(path: &str, absolute: bool) -> String {
+const fn windows_drive_len(path: &str) -> usize {
+    let bytes = path.as_bytes();
+    if cfg!(windows) && bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        2
+    } else {
+        0
+    }
+}
+
+fn normalize_path(raw: &str) -> String {
+    let stripped = glob::strip_verbatim_drive(raw);
+    let normalized_sep = if cfg!(windows) {
+        stripped.replace('\\', "/")
+    } else {
+        stripped.to_owned()
+    };
+    let drive_len = windows_drive_len(&normalized_sep);
+    let prefix = &normalized_sep[..drive_len];
+    let rest = &normalized_sep[drive_len..];
+    let absolute = rest.starts_with('/');
     let mut segments: Vec<&str> = Vec::new();
-    for segment in path.split('/') {
+    for segment in rest.split('/') {
         if segment.is_empty() || segment == "." {
             continue;
         }
@@ -590,19 +609,26 @@ fn normalize_path(path: &str, absolute: bool) -> String {
         segments.push(segment);
     }
     if absolute {
-        format!("/{}", segments.join("/"))
+        format!("{prefix}/{}", segments.join("/"))
     } else if segments.is_empty() {
-        String::from(".")
+        if drive_len > 0 {
+            prefix.to_owned()
+        } else {
+            String::from(".")
+        }
     } else {
-        segments.join("/")
+        format!("{prefix}{}", segments.join("/"))
     }
 }
 
 fn get_parent(path: &str) -> String {
-    if path.starts_with('/') {
-        return match path.rsplit_once('/') {
-            Some(("", _)) | None => String::from("/"),
-            Some((parent, _)) => parent.to_owned(),
+    let drive_len = windows_drive_len(path);
+    let prefix = &path[..drive_len];
+    let rest = &path[drive_len..];
+    if rest.starts_with('/') {
+        return match rest.rsplit_once('/') {
+            Some(("", _)) | None => format!("{prefix}/"),
+            Some((parent, _)) => format!("{prefix}{parent}"),
         };
     }
     if path == "." {
@@ -620,15 +646,19 @@ fn get_parent(path: &str) -> String {
 /// Normalizes `path` against `PWD` when relative and returns it if `is_directory`, otherwise its parent
 #[must_use]
 pub fn get_directory(path: &str, is_directory: bool) -> String {
-    let absolute = if !path.starts_with('/')
+    let stripped = glob::strip_verbatim_drive(path);
+    let drive_len = windows_drive_len(stripped);
+    let is_abs = stripped.starts_with('/')
+        || (drive_len > 0 && matches!(stripped.as_bytes().get(drive_len), Some(b'/' | b'\\')));
+    let absolute = if !is_abs
         && let Ok(working) = env::var("PWD")
         && !working.is_empty()
     {
-        format!("{working}/{path}")
+        format!("{working}/{stripped}")
     } else {
-        path.to_owned()
+        stripped.to_owned()
     };
-    let normalized = normalize_path(&absolute, absolute.starts_with('/'));
+    let normalized = normalize_path(&absolute);
     if is_directory {
         normalized
     } else {
@@ -672,8 +702,8 @@ fn inspect_manifest(text: &str) -> ManifestInfo {
 }
 
 fn join_dir_file(dir: &str, file: &str) -> String {
-    if dir == "/" {
-        format!("/{file}")
+    if dir.ends_with('/') {
+        format!("{dir}{file}")
     } else {
         format!("{dir}/{file}")
     }
@@ -782,10 +812,11 @@ pub fn find_config_with_dir(
                 return Ok((cfg, Some(current)));
             }
         }
-        if current == "/" {
+        let next = get_parent(&current);
+        if next == current {
             break;
         }
-        current = get_parent(&current);
+        current = next;
     }
     Ok((create_default_config(), None))
 }

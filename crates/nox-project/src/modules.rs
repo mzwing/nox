@@ -501,6 +501,8 @@ pub fn load_cached(
     overlay: &dyn SourceOverlay,
     parser: &dyn SourceParser,
 ) -> Result<Package, Vec<LoadError>> {
+    let cleaned = cfg!(windows).then(|| textops::clean_windows_path(path));
+    let path = cleaned.as_deref().unwrap_or(path);
     if std::fs::read_dir(path).is_ok() {
         return load_package(path, overlay, parser);
     }

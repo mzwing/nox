@@ -13,7 +13,34 @@ pub(crate) fn format_io_error(error: &std::io::Error) -> String {
     text
 }
 
+/// Strips a Windows `\\?\` or `//?/` verbatim prefix before an ASCII drive letter
+#[must_use]
+pub fn strip_verbatim_drive(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    if cfg!(windows)
+        && bytes.len() >= 6
+        && (path.starts_with("\\\\?\\") || path.starts_with("//?/"))
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+    {
+        &path[4..]
+    } else {
+        path
+    }
+}
+
+/// Strips a Windows verbatim drive prefix and normalizes `\` separators to `/`
+#[must_use]
+pub fn clean_windows_path(path: &str) -> String {
+    if cfg!(windows) {
+        strip_verbatim_drive(path).replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
+}
+
 pub(crate) fn join_cwd(path: &str) -> String {
+    let path = strip_verbatim_drive(path);
     if std::path::Path::new(path).is_absolute() {
         return path.to_owned();
     }
@@ -21,6 +48,7 @@ pub(crate) fn join_cwd(path: &str) -> String {
         && let Some(dir) = directory.to_str()
         && !dir.is_empty()
     {
+        let dir = strip_verbatim_drive(dir);
         return format!("{dir}/{path}");
     }
     path.to_owned()
@@ -56,6 +84,7 @@ const fn drive_prefix_len(path: &str) -> usize {
 
 /// Normalizes a path matching Narra's `std/path` (`Path.join` / `path.posix.normalize`)
 fn path_normalize_with(path: &str, keep_trailing: bool) -> String {
+    let path = strip_verbatim_drive(path);
     let drive = drive_prefix_len(path);
     let rest = &path[drive..];
     let bytes = rest.as_bytes();
@@ -134,6 +163,7 @@ pub fn path_join(left: &str, right: &str) -> String {
 /// Returns the parent directory portion of `path`, matching `std/path`'s `Path.dirname`
 #[must_use]
 pub fn path_dirname(path: &str) -> &str {
+    let path = strip_verbatim_drive(path);
     let drive = drive_prefix_len(path);
     let rest = &path[drive..];
     let bytes = rest.as_bytes();

@@ -3,10 +3,26 @@
 const MAX_BRACE_GROUPS: usize = 4;
 const MAX_BRACE_VARIANTS: usize = 64;
 
+/// Strips a Windows `\\?\` or `//?/` verbatim prefix before an ASCII drive letter
+#[must_use]
+pub fn strip_verbatim_drive(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    if cfg!(windows)
+        && bytes.len() >= 6
+        && (path.starts_with("\\\\?\\") || path.starts_with("//?/"))
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+    {
+        &path[4..]
+    } else {
+        path
+    }
+}
+
 /// Converts `\` to `/` and strips leading `./` segments
 #[must_use]
 pub fn normalize_slashes(path: &str) -> String {
-    let mut normalized = path.replace('\\', "/");
+    let mut normalized = strip_verbatim_drive(path).replace('\\', "/");
     while let Some(rest) = normalized.strip_prefix("./") {
         normalized = rest.to_owned();
     }

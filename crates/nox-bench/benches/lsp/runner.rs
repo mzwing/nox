@@ -333,5 +333,10 @@ fn lsp_position(position: Position) -> Value {
 }
 
 fn file_uri(path: &Path) -> String {
-    format!("file://{}", path.display())
+    let text = path.to_string_lossy().replace('\\', "/");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
 }

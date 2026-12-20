@@ -472,13 +472,13 @@ pub(crate) fn find_real_paths(directory: &str, relatives: &[String]) -> Vec<Stri
         return Vec::new();
     };
     let mut lines = Vec::with_capacity(1 + relatives.len());
-    lines.push(root.to_string_lossy().into_owned());
+    lines.push(textops::clean_windows_path(&root.to_string_lossy()));
     for relative in relatives {
         let full = join_path(directory, relative);
-        lines.push(
-            resolve_real_path(Path::new(&full))
-                .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
-        );
+        let real = resolve_real_path(Path::new(&full)).map_or_else(String::new, |path| {
+            textops::clean_windows_path(&path.to_string_lossy())
+        });
+        lines.push(real);
     }
     lines
 }

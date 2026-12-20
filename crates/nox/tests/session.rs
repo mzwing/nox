@@ -50,8 +50,9 @@ fn run_case(name: &str, case_dir: &Path) -> Result<(), String> {
     let expected = fs::read_to_string(&expected_path)
         .map_err(|err| format!("cannot read {}: {err}", expected_path.display()))?;
 
-    let root = case_dir.to_string_lossy();
-    let input = build_input(&session, &root);
+    let root_path = nox_db::uri::clean_windows_path(&case_dir.to_string_lossy());
+    let root_uri = nox_db::uri::path_to_uri(&root_path);
+    let input = build_input(&session, &root_uri, &root_path);
 
     let cache_dir = TempDir::new(name);
     let bin = env!("CARGO_BIN_EXE_nox");
@@ -88,7 +89,7 @@ fn run_case(name: &str, case_dir: &Path) -> Result<(), String> {
     let bodies = split_frames(&stdout)?;
     let mut actual = String::new();
     for body in bodies {
-        let normalized = normalize_message(&body, &root)?;
+        let normalized = normalize_message(&body, &root_uri, &root_path)?;
         actual.push_str(&normalized);
         actual.push('\n');
     }
@@ -99,7 +100,11 @@ fn run_case(name: &str, case_dir: &Path) -> Result<(), String> {
     }
     if !stderr.is_empty() {
         actual.push_str("# stderr\n");
-        actual.push_str(&stderr.replace(root.as_ref(), "$ROOT"));
+        actual.push_str(
+            &stderr
+                .replace(&root_uri, "file://$ROOT")
+                .replace(&root_path, "$ROOT"),
+        );
     }
 
     if actual == expected {
@@ -109,7 +114,7 @@ fn run_case(name: &str, case_dir: &Path) -> Result<(), String> {
     }
 }
 
-fn build_input(session: &str, root: &str) -> String {
+fn build_input(session: &str, root_uri: &str, root_path: &str) -> String {
     let mut out = String::new();
     let mut headers = String::new();
     for raw_line in session.split('\n') {
@@ -127,7 +132,9 @@ fn build_input(session: &str, root: &str) -> String {
         } else {
             use std::fmt::Write as _;
 
-            let body = line.replace("$ROOT", root);
+            let body = line
+                .replace("file://$ROOT", root_uri)
+                .replace("$ROOT", root_path);
             out.push_str(&headers);
             let _ = write!(out, "Content-Length: {}\r\n\r\n{body}", body.len());
             headers.clear();
@@ -166,8 +173,10 @@ fn split_frames(output: &str) -> Result<Vec<String>, String> {
     Ok(bodies)
 }
 
-fn normalize_message(body: &str, root: &str) -> Result<String, String> {
-    let replaced = body.replace(root, "$ROOT");
+fn normalize_message(body: &str, root_uri: &str, root_path: &str) -> Result<String, String> {
+    let replaced = body
+        .replace(root_uri, "file://$ROOT")
+        .replace(root_path, "$ROOT");
     let mut val: Value = serde_json::from_str(&replaced)
         .map_err(|err| format!("server emitted invalid json: {err}\nbody: {replaced}"))?;
 

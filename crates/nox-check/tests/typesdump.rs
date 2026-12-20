@@ -227,6 +227,10 @@ mod tests {
 
     #[test]
     fn diff_types_matches_narrac() {
+        if Command::new("narrac").arg("--version").output().is_err() {
+            println!("typesdump: skipped (narrac not on PATH)");
+            return;
+        }
         let mut targets = vec![
             narra_src().join("selfhost"),
             narra_src().join("selfhost/tests"),
