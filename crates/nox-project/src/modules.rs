@@ -1307,7 +1307,7 @@ mod tests {
     use nox_syntax::line_index::LineIndex;
     use rustc_hash::FxHashSet;
 
-    use super::{Overlay, ParseCache, SourceParser};
+    use super::{ParseCache, SourceParser};
     use crate::hash;
 
     struct TempDir {
@@ -1495,7 +1495,7 @@ mod tests {
             std::os::unix::fs::symlink(&pkg.path, pkg_src.join("loop")).expect("symlink");
             let loaded = super::load_cached(
                 pkg.path.to_str().expect("utf8"),
-                &Overlay::new(),
+                &super::Overlay::new(),
                 &ParseCache::new(),
             )
             .expect("symlink loop skips cleanly");
