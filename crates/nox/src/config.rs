@@ -283,13 +283,34 @@ mod tests {
                 }
             }
         })));
+        let custom_abs = if cfg!(windows) {
+            "C:/custom/narrac.exe"
+        } else {
+            "/custom/narrac"
+        };
+        let hijacked_abs = if cfg!(windows) {
+            "C:/hijacked/narrac.exe"
+        } else {
+            "/hijacked/narrac"
+        };
+        let also_hijacked_abs = if cfg!(windows) {
+            "C:/also-hijacked/narrac.exe"
+        } else {
+            "/also-hijacked/narrac"
+        };
+        let ignored_abs = if cfg!(windows) {
+            "C:/ignored/narrac.exe"
+        } else {
+            "/ignored/narrac"
+        };
+
         let mut legacy_cfg = ServerConfig::default();
         assert!(legacy_cfg.apply_init_options(&json!({
             "narra": { "checkOnSave": false },
-            "narrac": { "narracPath": "/custom/narrac" }
+            "narrac": { "narracPath": custom_abs }
         })));
         assert!(!legacy_cfg.check_on_save);
-        assert_eq!(legacy_cfg.narrac_path, "/custom/narrac");
+        assert_eq!(legacy_cfg.narrac_path, custom_abs);
         assert!(legacy_cfg.apply_init_options(&json!({ "narracPath": "custom-narrac" })));
         assert_eq!(legacy_cfg.narrac_path, "custom-narrac");
 
@@ -297,13 +318,19 @@ mod tests {
             assert!(!legacy_cfg.apply_init_options(&json!({ "narracPath": bad })));
             assert_eq!(legacy_cfg.narrac_path, "custom-narrac");
         }
+        if cfg!(windows) {
+            for drive_rel in ["/evil", "\\evil"] {
+                assert!(!legacy_cfg.apply_init_options(&json!({ "narracPath": drive_rel })));
+                assert_eq!(legacy_cfg.narrac_path, "custom-narrac");
+            }
+        }
         assert!(!legacy_cfg.apply_workspace_settings(&json!({
-            "nox": { "narracPath": "/hijacked/narrac" },
-            "narracPath": "/also-hijacked/narrac"
+            "nox": { "narracPath": hijacked_abs },
+            "narracPath": also_hijacked_abs
         })));
         assert_eq!(legacy_cfg.narrac_path, "custom-narrac");
         assert!(legacy_cfg.apply_workspace_settings(&json!({
-            "nox": { "narracPath": "/ignored/narrac", "checkOnSave": true }
+            "nox": { "narracPath": ignored_abs, "checkOnSave": true }
         })));
         assert!(legacy_cfg.check_on_save);
         assert_eq!(legacy_cfg.narrac_path, "custom-narrac");

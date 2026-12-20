@@ -1654,11 +1654,17 @@ mod tests {
         assert_eq!(diag1["params"]["version"], 1);
         assert_eq!(diag1["params"]["diagnostics"][0]["code"], "E0119");
 
+        let bogus_abs = if cfg!(windows) {
+            "C:/nonexistent/bogus-narrac.exe"
+        } else {
+            "/nonexistent/bogus-narrac"
+        };
+
         // Runtime `didChangeConfiguration` cannot overwrite `narracPath` even with an absolute path
         client.send(&json!({
             "jsonrpc": "2.0",
             "method": "workspace/didChangeConfiguration",
-            "params": { "settings": { "narracPath": "/nonexistent/bogus-narrac" } }
+            "params": { "settings": { "narracPath": bogus_abs } }
         }));
         fs::write(&main, good_code).expect("write fixed main");
         client.send(&json!({
@@ -1690,7 +1696,7 @@ mod tests {
         client.send(&json!({
             "jsonrpc": "2.0",
             "id": cfg_req["id"],
-            "result": [{ "nox": { "narracPath": "/nonexistent/bogus-narrac" } }]
+            "result": [{ "nox": { "narracPath": bogus_abs } }]
         }));
         fs::write(&main, bad_code).expect("restore broken main");
         client.send(&json!({
