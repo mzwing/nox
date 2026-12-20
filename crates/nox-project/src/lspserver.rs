@@ -8,6 +8,8 @@ use crate::{textops, workspace, workspaceselect};
 /// directory, skipping pure `[workspace]` roots without `[package]`
 #[must_use]
 pub fn find_package_directory(path: &str) -> Option<String> {
+    let cleaned = textops::clean_path_key(path);
+    let path = cleaned.as_ref();
     let mut directory = textops::path_dirname(path).to_owned();
     for _ in 0..64 {
         let manifest_path = textops::path_join(&directory, "narra.toml");
@@ -56,9 +58,10 @@ pub fn list_member_names(directory: &str) -> Vec<String> {
     let Ok(members) = workspace::list_members(&workspace) else {
         return Vec::new();
     };
+    let normalized = workspace::normalize_directory(directory);
     members
         .into_iter()
-        .filter(|member| member.directory != directory)
+        .filter(|member| member.directory != normalized)
         .map(|member| member.name)
         .collect()
 }

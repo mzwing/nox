@@ -1,0 +1,45 @@
+{
+  "nodes": {
+    "narra-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797299354,
+        "narHash": "sha256-PzB2WGh8r+9x5pjPEzD6JMIHA3cnmwTzkwa2n8BJKG4=",
+        "owner": "lxsmnsyc",
+        "repo": "narra",
+        "rev": "1c1b4dfd5251bd0357f6a7a82a0a992f49454edc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "lxsmnsyc",
+        "ref": "v0.3.3",
+        "repo": "narra",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1797493581,
+        "narHash": "sha256-HMxPvn+E8xe2pPmMSAfY5wTMsLiTMo8adcwFCTZ0T9A=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "1e69be93f90631933f1b6cb823bc985c152d2575",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "narra-src": "narra-src",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

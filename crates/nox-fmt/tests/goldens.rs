@@ -534,12 +534,14 @@ mod tests {
                 }
                 FmtCase::WorkspaceInheritance => {
                     let ws_root = root.join("testdata/workspaces/commands_fmt/root");
-                    let ws_str = ws_root.to_str().expect("utf8").to_owned();
+                    let ws_str = config::get_directory(ws_root.to_str().expect("utf8"), true);
+                    let want_a =
+                        config::get_directory(ws_root.join("a").to_str().expect("utf8"), true);
                     let a_dir = ws_root.join("a/src");
                     let b_dir = ws_root.join("b/src");
                     let plain_dir = ws_root.join("plain/deep");
                     let cfg_a = config::find_config_with(a_dir.to_str().expect("utf8"), |dir| {
-                        (dir == ws_root.join("a").to_str().expect("utf8")).then(|| ws_str.clone())
+                        (dir == want_a).then(|| ws_str.clone())
                     })?;
                     let cfg_b = config::find_config_with(b_dir.to_str().expect("utf8"), |_| {
                         Some(ws_str.clone())
@@ -1406,7 +1408,11 @@ mod tests {
             seen.insert(path);
         }
         for path in find_nra_recursive(&root.join("testdata")) {
-            let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy();
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
             if !rel.contains("/fmt/")
                 && is_sampled(&rel)
                 && fs::metadata(&path).is_ok_and(|m| m.len() <= 20_000)

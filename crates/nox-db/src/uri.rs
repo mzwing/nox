@@ -1,6 +1,8 @@
 //! File URIs and UTF-8 / UTF-16 position helpers, ported from `tools/lspserver.nra`
 
-pub use nox_project::textops::{clean_windows_path, strip_verbatim_drive};
+pub use nox_project::textops::{
+    clean_owned_path, clean_path_key, clean_windows_path, strip_verbatim_drive,
+};
 pub use nox_syntax::line_index::{PositionEncoding, count_units, offset_at};
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";

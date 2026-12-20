@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -381,7 +380,7 @@ impl AnalysisHost {
     }
 
     fn upsert_document(&mut self, uri: String, version: i32, text: Arc<str>) {
-        let path = uri::uri_to_path(&uri).map(|p| clean_path_key(&p).into_owned());
+        let path = uri::uri_to_path(&uri).map(uri::clean_owned_path);
         let hash = content_hash(&text);
         let snapshot = DocumentSnapshot {
             uri: uri.clone(),
@@ -512,7 +511,7 @@ impl Analysis {
     pub fn document_by_path(&self, path: &str) -> Option<&DocumentSnapshot> {
         self.inner
             .documents_by_path
-            .get(clean_path_key(path).as_ref())
+            .get(uri::clean_path_key(path).as_ref())
     }
 
     /// Iterates over all open document snapshots captured by this snapshot
@@ -534,7 +533,7 @@ impl Analysis {
     }
 
     fn read_path_result(&self, path: &str) -> Result<Arc<str>, String> {
-        let key = clean_path_key(path);
+        let key = uri::clean_path_key(path);
         if let Some(doc) = self.inner.documents_by_path.get(key.as_ref()) {
             return Ok(Arc::clone(&doc.text));
         }
@@ -1222,19 +1221,6 @@ impl Analysis {
                 .insert(load_path.to_owned(), live);
         }
         loaded
-    }
-}
-
-fn clean_path_key(path: &str) -> Cow<'_, str> {
-    if cfg!(windows) {
-        let stripped = uri::strip_verbatim_drive(path);
-        if stripped.contains('\\') {
-            Cow::Owned(stripped.replace('\\', "/"))
-        } else {
-            Cow::Borrowed(stripped)
-        }
-    } else {
-        Cow::Borrowed(path)
     }
 }
 

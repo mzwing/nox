@@ -1421,7 +1421,7 @@ mod tests {
 
     #[test]
     fn import_path_completion_lists_exposed_std_and_package_modules() {
-        let narra_src = std::env::var("NARRA_SRC").expect("NARRA_SRC");
+        let narra_src = uri::clean_windows_path(&std::env::var("NARRA_SRC").expect("NARRA_SRC"));
         let pkg_dir = format!("{narra_src}/testdata/lsp/nav_definition");
         let main_path = format!("{pkg_dir}/src/main.nra");
         let main_uri = uri::path_to_uri(&main_path);

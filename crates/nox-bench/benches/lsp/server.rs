@@ -249,7 +249,6 @@ fn peak_rss(child: &Child) -> io::Result<u64> {
     use std::os::windows::io::AsRawHandle;
 
     #[repr(C)]
-    #[expect(dead_code, reason = "Win32 PROCESS_MEMORY_COUNTERS layout")]
     struct ProcessMemoryCounters {
         cb: u32,
         page_fault_count: u32,

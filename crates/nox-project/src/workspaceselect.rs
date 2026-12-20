@@ -158,8 +158,8 @@ pub(crate) fn select_members(
     let absolute_path = workspace::make_absolute(path);
     let mut self_index = None;
     for (index, member) in members.iter().enumerate() {
-        let member_path = if member.directory.starts_with('/') {
-            member.directory.clone()
+        let member_path = if Path::new(&member.directory).is_absolute() {
+            workspace::normalize_directory(&member.directory)
         } else {
             workspace::normalize_directory(&format!("{working}/{}", member.directory))
         };

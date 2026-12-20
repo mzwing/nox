@@ -1,46 +1,38 @@
 # nox
 
-**N**arra **Ox**ide (also evoking NOx): language server, linter (`nox-lint`), and formatter (`nox-fmt`) for [Narra](https://github.com/lxsmnsyc/narra) (`.nra`), written in Rust with native type checking, incremental package caching (`nox-db`), and concurrent request handling.
-
-Provides diagnostics (including `nox-lint` rules), formatting, range formatting, import sorting, hover, go to definition, references, document symbols, folding and selection ranges, semantic tokens, completion, signature help, inlay hints, quick-fix code actions, and rename.
+**N**arra **Ox**ide (also evoking NOx): language server, linter, and formatter for [Narra](https://github.com/lxsmnsyc/narra) (`.nra`), written in Rust.
 
 ## Usage
 
-Install it with `cargo install --path crates/nox --locked`, then configure [zed-narra](https://github.com/mzwing/zed-narra) in Zed's `settings.json`:
-
-```json
-{
-  "lsp": {
-    "narrac": {
-      "binary": { "path": "nox", "arguments": [] },
-      "initialization_options": {
-        "checkOnSave": true,
-        "nativeDiagnostics": true,
-        "narracPath": "narrac"
-      }
-    }
-  },
-  "languages": {
-    "Narra": {
-      "code_actions_on_save": {
-        "source.fixAll.nox": true,
-        "source.organizeImports.nox": true
-      }
-    }
-  }
-}
-```
-
-Native type checking (emitting compiler diagnostics with `source: "narrac"`), linting (`source: "nox"`), and formatting run in-process by default (`lint` and `fmt` keys in `initialization_options` or `settings` under `"nox"`, `"narra"`, or `"narrac"` can override them; set `nativeDiagnostics` to `false` to fall back to `narrac` via `checkOnSave`). Project defaults are read from `nox.toml` or `.nox.toml` (`[lint]` and `[fmt]`), falling back to `narra-lint.toml` (`.narra-lint.toml`), `narra-fmt.toml` (`.narra-fmt.toml`), or `[lint]` / `[fmt]` in `narra.toml`.
-
-You can also run the server, linter, and formatter from the CLI:
+Install from [Releases](https://github.com/mzwing/nox/releases) (or preview artifacts from [Build](https://github.com/mzwing/nox/actions/workflows/build.yml?query=branch%3Amaster)), with Nix (`nix profile add github:mzwing/nox` or `overlays.default`), or with nightly Rust:
 
 ```sh
-nox [--lsp] [--serial] [--full] [--trace]
-nox lsp [--serial] [--full] [--trace]
-nox lint [--fix] [--fix-suggestions] [--fix-dangerously] [--json] [-c <config>] [--quiet] [--max-warnings <N>] [--no-type-aware] [paths...]
-nox fmt [--check] [--write] [--stdin] [-c <config>] [paths...]
+cargo +nightly install --git https://github.com/mzwing/nox nox --locked
 ```
+
+Point any LSP client at `nox` (or `nox lsp`) over stdio, or run the linter and formatter from the CLI:
+
+```sh
+nox [lsp]                     # start the language server over stdio
+nox lint [--fix] [paths...]   # lint .nra files
+nox fmt [--check] [paths...]  # format .nra files
+```
+
+Pass `--help` to any command for all options. Project configuration is read from `nox.toml` (or `.nox.toml`), falling back to `[lint]` and `[fmt]` in `narra.toml`.
+
+## Benchmarks
+
+Measured on Apple M4 Pro against Narra's `selfhost` compiler ([`sessions/narra.txt`](crates/nox-bench/sessions/narra.txt)):
+
+| Metric | `narrac lsp` | `nox` |
+| --- | ---: | ---: |
+| Cold start → diagnostics | 2.90 s | 205 ms |
+| Warm restart → diagnostics | 2.76 s | 35 ms |
+| First go to definition | 4.17 s | 185 ms |
+| Repeated hover / definition / references (p50) | 1.93–2.21 s | 0.05–0.06 ms |
+| Body edit → diagnostics (p50) | 1.70 s | 38 ms |
+| Signature edit → diagnostics (p50) | 1.65 s | 40 ms |
+| Peak RSS | 421.7 MiB | 244.7 MiB |
 
 ## Development
 

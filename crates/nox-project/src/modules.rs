@@ -47,22 +47,25 @@ impl Overlay {
 
     /// Inserts or replaces the in-memory contents for `path`
     pub fn insert(&mut self, path: impl Into<String>, text: impl Into<Arc<str>>) {
-        self.files.insert(path.into(), text.into());
+        self.files
+            .insert(textops::clean_owned_path(path.into()), text.into());
     }
 }
 
 impl SourceOverlay for Overlay {
     fn has_overlay(&self, path: &str) -> bool {
-        self.files.contains_key(path)
+        self.files
+            .contains_key(textops::clean_path_key(path).as_ref())
     }
 
     fn read_source(&self, path: &str) -> Result<Arc<str>, String> {
-        if let Some(text) = self.files.get(path) {
+        let key = textops::clean_path_key(path);
+        if let Some(text) = self.files.get(key.as_ref()) {
             return Ok(Arc::clone(text));
         }
-        std::fs::read_to_string(path)
+        std::fs::read_to_string(key.as_ref())
             .map(Arc::from)
-            .map_err(|error| format!("{path}: {}", textops::format_io_error(&error)))
+            .map_err(|error| format!("{key}: {}", textops::format_io_error(&error)))
     }
 }
 
@@ -501,8 +504,8 @@ pub fn load_cached(
     overlay: &dyn SourceOverlay,
     parser: &dyn SourceParser,
 ) -> Result<Package, Vec<LoadError>> {
-    let cleaned = cfg!(windows).then(|| textops::clean_windows_path(path));
-    let path = cleaned.as_deref().unwrap_or(path);
+    let cleaned = textops::clean_path_key(path);
+    let path = cleaned.as_ref();
     if std::fs::read_dir(path).is_ok() {
         return load_package(path, overlay, parser);
     }

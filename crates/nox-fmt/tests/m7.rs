@@ -135,7 +135,7 @@ order = \"desc\"
         fs::write(root.join("pkg_b/.narra-fmt.toml"), "printWidth = 72\n")
             .expect("write pkg_b .narra-fmt.toml");
 
-        let root_str = root.to_str().expect("utf8").to_owned();
+        let root_str = nox_fmt::get_directory(root.to_str().expect("utf8"), true);
         let dir_a = nox_fmt::get_directory(pkg_a.join("main.nra").to_str().expect("utf8"), false);
         let (cfg_a, cfg_dir_a) = nox_fmt::find_config_with_dir(&dir_a, |_| Some(root_str.clone()))
             .expect("find pkg_a config");
@@ -569,7 +569,7 @@ order = \"desc\"
         assert_eq!(resolve_in(&d5).0.print_width, 68);
         assert_eq!(resolve_in(&d6).0.print_width, 74);
 
-        let ws_str = ws.to_str().expect("utf8").to_owned();
+        let ws_str = nox_fmt::get_directory(ws.to_str().expect("utf8"), true);
         let (c_sub, c_sub_dir) =
             nox_fmt::find_config_with_dir(sub.to_str().expect("utf8"), |_| Some(ws_str.clone()))
                 .expect("sub");

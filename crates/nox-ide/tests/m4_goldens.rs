@@ -40,7 +40,7 @@ mod m4_goldens {
     }
 
     fn run_query_suite(suite: &str) {
-        let narra_src = std::env::var("NARRA_SRC").expect("NARRA_SRC");
+        let narra_src = uri::clean_windows_path(&std::env::var("NARRA_SRC").expect("NARRA_SRC"));
         let pkg_dir = format!("{narra_src}/testdata/query/{suite}");
         let cases = parse_golden_queries(&format!("{pkg_dir}/queries.txt"));
 
@@ -143,7 +143,7 @@ mod m4_goldens {
     }
 
     fn run_lsp_session_requests(session_name: &str) {
-        let narra_src = std::env::var("NARRA_SRC").expect("NARRA_SRC");
+        let narra_src = uri::clean_windows_path(&std::env::var("NARRA_SRC").expect("NARRA_SRC"));
         let pkg_dir = format!("{narra_src}/testdata/lsp/{session_name}");
         let session = std::fs::read_to_string(format!("{pkg_dir}/session.txt")).expect("session");
         let expected =

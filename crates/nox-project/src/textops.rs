@@ -1,5 +1,7 @@
 //! Text and POSIX-style path helpers matching upstream `textops.nra` and `std/path`
 
+use std::borrow::Cow;
+
 /// Formats an `io::Error` without Rust's trailing ` (os error N)` suffix, matching `strerror`
 #[must_use]
 pub(crate) fn format_io_error(error: &std::io::Error) -> String {
@@ -29,29 +31,51 @@ pub fn strip_verbatim_drive(path: &str) -> &str {
     }
 }
 
-/// Strips a Windows verbatim drive prefix and normalizes `\` separators to `/`
+/// Strips a Windows verbatim drive prefix and normalizes `\` separators to `/`, borrowing when clean
 #[must_use]
-pub fn clean_windows_path(path: &str) -> String {
+pub fn clean_path_key(path: &str) -> Cow<'_, str> {
     if cfg!(windows) {
-        strip_verbatim_drive(path).replace('\\', "/")
+        let stripped = strip_verbatim_drive(path);
+        if stripped.contains('\\') {
+            Cow::Owned(stripped.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(stripped)
+        }
     } else {
-        path.to_owned()
+        Cow::Borrowed(path)
     }
 }
 
+/// Strips a Windows verbatim drive prefix and normalizes `\` separators to `/`
+#[must_use]
+pub fn clean_windows_path(path: &str) -> String {
+    clean_path_key(path).into_owned()
+}
+
+/// Like [`clean_windows_path`], reusing `raw`'s allocation when already clean
+#[must_use]
+pub fn clean_owned_path(raw: String) -> String {
+    let replaced = match clean_path_key(&raw) {
+        Cow::Owned(owned) => Some(owned),
+        Cow::Borrowed(borrowed) if borrowed.len() != raw.len() => Some(borrowed.to_owned()),
+        Cow::Borrowed(_) => None,
+    };
+    replaced.unwrap_or(raw)
+}
+
 pub(crate) fn join_cwd(path: &str) -> String {
-    let path = strip_verbatim_drive(path);
-    if std::path::Path::new(path).is_absolute() {
-        return path.to_owned();
+    let path = clean_windows_path(path);
+    if std::path::Path::new(&path).is_absolute() {
+        return path;
     }
     if let Ok(directory) = std::env::current_dir()
         && let Some(dir) = directory.to_str()
         && !dir.is_empty()
     {
-        let dir = strip_verbatim_drive(dir);
+        let dir = clean_windows_path(dir);
         return format!("{dir}/{path}");
     }
-    path.to_owned()
+    path
 }
 
 /// Removes ASCII white space as `Str.trim` does, vertical tab included

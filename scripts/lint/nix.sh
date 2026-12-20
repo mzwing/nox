@@ -7,9 +7,9 @@ set -euo pipefail
 main() {
   cd "${DEVENV_ROOT}"
   local -a nix_files
-  mapfile -t nix_files < <(find . -name '*.nix' -not -path './.devenv*' -not -path './target/*')
+  mapfile -t nix_files < <(find . -name '*.nix' -not -name 'Cargo.nix' -not -path './.devenv*' -not -path './target/*')
   alejandra --check "${nix_files[@]}"
-  statix check
+  statix check -i Cargo.nix
   deadnix --fail "${nix_files[@]}"
 }
 

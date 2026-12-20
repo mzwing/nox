@@ -6,7 +6,6 @@ on:
       - '**'
   pull_request:
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read
@@ -60,6 +59,14 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'devenv.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Check Cargo.nix is up to date
+        run: |
+          crate2nix generate
+          git diff --exit-code Cargo.nix
+
+      - name: Check flake
+        run: nix flake check --no-build --all-systems --no-write-lock-file
 
       - name: Lint
         run: lint

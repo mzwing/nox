@@ -1593,6 +1593,10 @@ mod tests {
 
     #[test]
     fn rejects_relative_and_runtime_narrac_path_overrides() {
+        if Command::new("narrac").arg("--version").output().is_err() {
+            println!("server_features: skipped narrac_path_guard (narrac not on PATH)");
+            return;
+        }
         let tmp = temp_dir("narrac_path_guard");
         let dir = tmp.path();
         let src = dir.join("src");

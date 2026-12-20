@@ -776,7 +776,7 @@ pub fn find_config_with_dir(
     directory: &str,
     find_workspace_root: impl FnOnce(&str) -> Option<String>,
 ) -> Result<(FmtConfig, Option<String>), String> {
-    let mut current = directory.to_owned();
+    let mut current = normalize_path(directory);
     let mut known_package = None;
     for _ in 0..64 {
         if let Some(mut cfg) = read_fmt_files_in(&current)? {
@@ -798,7 +798,7 @@ pub fn find_config_with_dir(
                 return Ok((cfg, Some(current)));
             }
             if info.has_package {
-                if let Some(root) = find_workspace_root(&current)
+                if let Some(root) = find_workspace_root(&current).map(|r| normalize_path(&r))
                     && let Some(mut ws_cfg) = read_fmt_files_in(&root)?
                         .map(Ok)
                         .or_else(|| read_manifest_fmt_in(&root).transpose())

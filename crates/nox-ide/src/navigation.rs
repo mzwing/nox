@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn definition_and_references_resolve_declaration_and_local_sites() {
-        let narra_src = std::env::var("NARRA_SRC").expect("NARRA_SRC");
+        let narra_src = uri::clean_windows_path(&std::env::var("NARRA_SRC").expect("NARRA_SRC"));
         let pkg_dir = format!("{narra_src}/testdata/lsp/nav_definition");
         let main_uri = uri::path_to_uri(&format!("{pkg_dir}/src/main.nra"));
         let text_uri = uri::path_to_uri(&format!("{pkg_dir}/src/text.nra"));
