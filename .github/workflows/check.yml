@@ -74,7 +74,7 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-  # Nix and devenv do not run on Windows, so this job installs the toolchain and Narra sources directly
+  # Nix and devenv do not run on Windows, so this job installs the toolchain and Narra directly
   windows:
     name: Check Codebase (windows-latest)
     runs-on: windows-latest
@@ -100,6 +100,19 @@ jobs:
           ref: v0.3.3
           path: narra-src
 
+      - name: Install Narra
+        run: |
+          git -C narra-src ls-files -s | awk -F '\t' '$1 ~ /^120000 / { print $2 }' | while IFS= read -r link; do
+            rm -f "narra-src/${link}"
+          done
+          git -C narra-src checkout -- .
+          cd "${RUNNER_TEMP}"
+          curl -fsSLO https://github.com/lxsmnsyc/narra/releases/download/v0.3.3/narra-0.3.3-windows-x86_64.zip
+          curl -fsSLO https://github.com/lxsmnsyc/narra/releases/download/v0.3.3/narra-0.3.3-windows-x86_64.zip.sha256
+          sha256sum -c narra-0.3.3-windows-x86_64.zip.sha256
+          7z x -y narra-0.3.3-windows-x86_64.zip >/dev/null
+          printf '%s\n' "${RUNNER_TEMP}\\narra-0.3.3-windows-x86_64" >> "${GITHUB_PATH}"
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@nightly
         with:
@@ -123,4 +136,6 @@ jobs:
           RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
 
       - name: Test
-        run: cargo test --workspace --locked
+        run: |
+          narrac --version
+          cargo test --workspace --locked

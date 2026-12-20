@@ -147,10 +147,6 @@ mod tests {
 
     #[test]
     fn diagnostics_fixtures_match_narrac_json() {
-        if Command::new("narrac").arg("--version").output().is_err() {
-            println!("diagnostics: skipped (narrac not on PATH)");
-            return;
-        }
         let dir = narra_src().join("testdata/diagnostics");
         let files = sorted_nra_files(&dir);
         assert!(!files.is_empty(), "no diagnostic fixtures found");
@@ -210,10 +206,6 @@ mod tests {
 
     #[test]
     fn diff_check_matches_narrac() {
-        if Command::new("narrac").arg("--version").output().is_err() {
-            println!("diff_check: skipped (narrac not on PATH)");
-            return;
-        }
         let root = narra_src();
         let packages_dir = root.join("testdata/packages");
         let mut targets: Vec<(PathBuf, bool)> = Vec::new();
@@ -273,7 +265,9 @@ mod tests {
                         {
                             cmd.current_dir(parent).arg(file_name);
                         } else {
-                            cmd.arg(target);
+                            cmd.arg(nox_project::textops::clean_windows_path(
+                                &target.to_string_lossy(),
+                            ));
                         }
                         let output = cmd.output().expect("run narrac check");
                         let rc = output.status.code().unwrap_or(-1);

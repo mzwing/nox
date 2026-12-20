@@ -4783,10 +4783,6 @@ mod tests {
 
     #[test]
     fn narrac_explain_list_and_cases_match() {
-        if Command::new("narrac").arg("--version").output().is_err() {
-            println!("diagnostics: skipped (narrac not on PATH)");
-            return;
-        }
         let list_out = Command::new("narrac")
             .args(["explain", "--list", "--json"])
             .output()

@@ -329,7 +329,6 @@ mod tests {
         assert_eq!(client.shutdown_and_exit(), 0, "clean exit code");
     }
 
-    #[cfg(unix)]
     #[test]
     fn did_save_flycheck_publishes_and_clears_diagnostics() {
         let tmp = temp_dir("flycheck_save");
@@ -421,7 +420,6 @@ mod tests {
         assert_eq!(client.shutdown_and_exit(), 0);
     }
 
-    #[cfg(unix)]
     #[test]
     fn formatting_and_incremental_sync_respect_config_and_encodings() {
         let tmp = temp_dir("fmt_inc");
@@ -1593,10 +1591,6 @@ mod tests {
 
     #[test]
     fn rejects_relative_and_runtime_narrac_path_overrides() {
-        if Command::new("narrac").arg("--version").output().is_err() {
-            println!("server_features: skipped narrac_path_guard (narrac not on PATH)");
-            return;
-        }
         let tmp = temp_dir("narrac_path_guard");
         let dir = tmp.path();
         let src = dir.join("src");

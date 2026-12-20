@@ -1,6 +1,8 @@
 //! Checking C paths in `[c]` tables and `extern` blocks
 
-use std::path::{Path, PathBuf};
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 use nox_syntax::ast::{Decl, File};
 
@@ -483,35 +485,97 @@ pub(crate) fn find_real_paths(directory: &str, relatives: &[String]) -> Vec<Stri
     lines
 }
 
-/// Resolves symlinks up to 40 hops and canonicalizes directories or parent+basename, matching
-/// upstream `REAL_PATHS_SCRIPT` without spawning a shell
-pub(crate) fn resolve_real_path(path: &Path) -> Option<PathBuf> {
-    let mut current = path.to_path_buf();
-    for _ in 0..40 {
-        let Ok(meta) = std::fs::symlink_metadata(&current) else {
-            break;
-        };
-        if !meta.file_type().is_symlink() {
-            break;
+enum PathStep {
+    Prefix(OsString),
+    Root,
+    Parent,
+    Normal(OsString),
+}
+
+fn clean_for_components(path: &Path) -> Option<String> {
+    cfg!(windows).then(|| textops::clean_windows_path(&path.to_string_lossy()))
+}
+
+fn push_steps_front(queue: &mut VecDeque<PathStep>, parsed: &Path) {
+    let mut steps = Vec::new();
+    for component in parsed.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                steps.push(PathStep::Prefix(prefix.as_os_str().to_owned()));
+            }
+            Component::RootDir => steps.push(PathStep::Root),
+            Component::CurDir => {}
+            Component::ParentDir => steps.push(PathStep::Parent),
+            Component::Normal(segment) => steps.push(PathStep::Normal(segment.to_owned())),
         }
-        let target = std::fs::read_link(&current).ok()?;
-        current = if target.is_absolute() {
-            target
-        } else {
-            current
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(target)
-        };
     }
-    if current.is_dir() {
-        std::fs::canonicalize(&current).ok()
+    for step in steps.into_iter().rev() {
+        queue.push_front(step);
+    }
+}
+
+/// Resolves symlinks component-by-component (up to 40 hops) before collapsing `..` so Windows
+/// matches POSIX `realpath` / `cd -P` semantics instead of lexically collapsing `symlink/..`
+pub(crate) fn resolve_real_path(path: &Path) -> Option<PathBuf> {
+    let mut queue = VecDeque::new();
+    let cleaned = clean_for_components(path);
+    let initial = cleaned.as_deref().map_or(path, Path::new);
+    push_steps_front(&mut queue, initial);
+    let mut resolved = if initial.is_absolute() {
+        PathBuf::new()
     } else {
-        let parent = current
+        let cwd = std::fs::canonicalize(".").ok()?;
+        clean_for_components(&cwd).map_or(cwd, PathBuf::from)
+    };
+    let mut hops = 0_usize;
+    while let Some(step) = queue.pop_front() {
+        match step {
+            PathStep::Prefix(prefix) => resolved.push(prefix),
+            PathStep::Root => resolved.push(std::path::MAIN_SEPARATOR_STR),
+            PathStep::Parent => {
+                resolved.pop();
+            }
+            PathStep::Normal(segment) => {
+                resolved.push(segment);
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        if hops >= 40 {
+                            return None;
+                        }
+                        hops += 1;
+                        let target = std::fs::read_link(&resolved).ok()?;
+                        let target_clean = clean_for_components(&target);
+                        let target_path =
+                            target_clean.as_deref().map_or(target.as_path(), Path::new);
+                        if target_path.is_absolute() {
+                            resolved.clear();
+                        } else {
+                            resolved.pop();
+                        }
+                        push_steps_front(&mut queue, target_path);
+                    }
+                    Ok(meta) => {
+                        if !queue.is_empty() && !meta.is_dir() {
+                            return None;
+                        }
+                    }
+                    Err(_) => {
+                        if !queue.is_empty() {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if resolved.is_dir() {
+        std::fs::canonicalize(&resolved).ok()
+    } else {
+        let parent = resolved
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let name = current.file_name()?;
+        let name = resolved.file_name()?;
         let canon_parent = std::fs::canonicalize(parent).ok()?;
         Some(canon_parent.join(name))
     }
@@ -536,4 +600,78 @@ fn find_escaping_link(directory: &str, relatives: &[String]) -> String {
 fn find_owner<'a>(owners: &'a [PackageC], module_name: &str) -> Option<&'a PackageC> {
     let name = module_name.split('/').next().unwrap_or(module_name);
     owners.iter().rfind(|owner| owner.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            drop(fs::remove_dir_all(&self.0));
+        }
+    }
+
+    fn temp_dir(name: &str) -> TempDir {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "nox_csources_{name}_{}_{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        TempDir(dir)
+    }
+
+    #[cfg(unix)]
+    fn create_dir_link(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    fn create_dir_link(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_dir(target, link)
+    }
+
+    #[cfg(unix)]
+    fn create_file_link(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    fn create_file_link(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+
+    #[test]
+    fn resolve_real_path_follows_symlink_before_parent_dir() {
+        let tmp = temp_dir("dotdot_link");
+        let outside = tmp.0.join("outside");
+        let outside_sub = outside.join("sub");
+        let pkg = tmp.0.join("pkg");
+        let pkg_src = pkg.join("src");
+        fs::create_dir_all(&outside_sub).expect("create outside/sub");
+        fs::create_dir_all(&pkg_src).expect("create pkg/src");
+        let target = outside.join("lib.nra");
+        fs::write(&target, "export const x = 1\n").expect("write target");
+
+        let dir_link = pkg_src.join("d");
+        if let Err(err) = create_dir_link(Path::new("../../outside/sub"), &dir_link) {
+            if cfg!(windows) && err.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("create dir symlink: {err}");
+        }
+        let file_link = pkg_src.join("x.nra");
+        create_file_link(Path::new("d/../lib.nra"), &file_link).expect("create file symlink");
+
+        let expected = fs::canonicalize(&target).expect("canonical target");
+        assert_eq!(resolve_real_path(&file_link), Some(expected));
+    }
 }

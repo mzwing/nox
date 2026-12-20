@@ -165,10 +165,6 @@ mod tests {
 
     #[test]
     fn diff_decls_matches_narrac() {
-        if Command::new("narrac").arg("--version").output().is_err() {
-            println!("declsdump: skipped (narrac not on PATH)");
-            return;
-        }
         let packages_dir = narra_src().join("testdata/packages");
         let mut targets: Vec<PathBuf> = sorted_dirs(&packages_dir)
             .into_iter()
@@ -201,7 +197,9 @@ mod tests {
         for dir in &targets {
             let output = Command::new("narrac")
                 .arg("decls")
-                .arg(dir)
+                .arg(nox_project::textops::clean_windows_path(
+                    &dir.to_string_lossy(),
+                ))
                 .output()
                 .expect("run narrac decls");
             let rc = output.status.code().unwrap_or(-1);

@@ -344,11 +344,32 @@ fn execute_check(
     }
 }
 
+fn clean_windows_target(raw: &str) -> String {
+    let mut cleaned = raw.replace('\\', "/");
+    if let Some(rest) = cleaned.strip_prefix("//?/")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        cleaned.drain(..4);
+    }
+    if cleaned.as_bytes().get(1) == Some(&b':') && cleaned.as_bytes()[0].is_ascii_lowercase() {
+        cleaned[..1].make_ascii_uppercase();
+    }
+    cleaned
+}
+
 fn safe_target_arg(target: &Path) -> PathBuf {
-    if target.is_relative() && target.as_os_str().as_encoded_bytes().starts_with(b"-") {
+    let guarded = if target.is_relative() && target.as_os_str().as_encoded_bytes().starts_with(b"-")
+    {
         PathBuf::from(".").join(target)
     } else {
         target.to_path_buf()
+    };
+    if cfg!(windows)
+        && let Some(raw) = guarded.to_str()
+    {
+        PathBuf::from(clean_windows_target(raw))
+    } else {
+        guarded
     }
 }
 
@@ -395,6 +416,11 @@ mod tests {
             safe_target_arg(Path::new("src/main.nra")),
             PathBuf::from("src/main.nra")
         );
+        assert_eq!(
+            clean_windows_target(r"\\?\c:\Users\runner\app\src\main.nra"),
+            "C:/Users/runner/app/src/main.nra"
+        );
+        assert_eq!(clean_windows_target(r".\-bad.nra"), "./-bad.nra");
     }
 
     #[test]

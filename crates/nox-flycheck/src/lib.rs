@@ -60,6 +60,9 @@ pub enum FlycheckEvent {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
     use super::*;
 
     #[test]
@@ -90,202 +93,195 @@ mod tests {
         assert_eq!(converted[0].column, 10);
     }
 
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            drop(fs::remove_dir_all(&self.0));
+        }
+    }
+
+    fn temp_dir(name: &str) -> TempDir {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "nox_flycheck_{name}_{}_{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        TempDir(dir)
+    }
+
+    #[test]
+    fn flycheck_runs_narrac_and_caches_by_content_hash() {
+        let tmp = temp_dir("cache");
+        let dir = tmp.path();
+        let src = dir.join("src");
+        fs::create_dir_all(&src).expect("create src");
+        fs::write(
+            dir.join("narra.toml"),
+            "[package]\nname = \"app\"\n\n[[binary]]\nname = \"app\"\nentry = \"main.run\"\n",
+        )
+        .expect("write manifest");
+        let main = src.join("main.nra");
+        fs::write(
+            &main,
+            "export function run(arguments: Array<string>): int {\n  return \"bad\"\n}\n",
+        )
+        .expect("write main");
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = FlycheckHandle::new(PathBuf::from("narrac"), tx);
+        let spec = CheckSpec {
+            key: dir.display().to_string(),
+            target: dir.to_path_buf(),
+            dependents: false,
+            hash_roots: vec![dir.to_path_buf()],
+            base_dir: dir.to_path_buf(),
+            is_single_file: false,
+            fallback_path: Some(main.clone()),
+        };
+
+        let g1 = handle.trigger(spec.clone());
+        let ev1 = rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("first flycheck");
+        match ev1 {
+            FlycheckEvent::Finished {
+                generation,
+                diagnostics,
+                cached,
+                ..
+            } => {
+                assert_eq!(generation, g1);
+                assert!(!cached);
+                assert_eq!(diagnostics.len(), 1);
+                assert_eq!(diagnostics[0].code, "E0119");
+                assert_eq!(diagnostics[0].path, main);
+            }
+            FlycheckEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+        }
+
+        // Unchanged contents hit cache without re-running narrac
+        let g2 = handle.trigger(spec.clone());
+        let ev2 = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("cached flycheck");
+        match ev2 {
+            FlycheckEvent::Finished {
+                generation,
+                diagnostics,
+                cached,
+                ..
+            } => {
+                assert_eq!(generation, g2);
+                assert!(cached);
+                assert_eq!(diagnostics.len(), 1);
+            }
+            FlycheckEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+        }
+
+        // Fixing the file invalidates the hash and clears diagnostics
+        fs::write(
+            &main,
+            "export function run(arguments: Array<string>): int {\n  return 0\n}\n",
+        )
+        .expect("fix main");
+        let g3 = handle.trigger(spec);
+        let ev3 = rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("recheck flycheck");
+        match ev3 {
+            FlycheckEvent::Finished {
+                generation,
+                diagnostics,
+                cached,
+                ..
+            } => {
+                assert_eq!(generation, g3);
+                assert!(!cached);
+                assert_eq!(diagnostics, Vec::new(), "fixed file has no diagnostics");
+            }
+            FlycheckEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+        }
+    }
+
     #[cfg(unix)]
-    mod unix {
-        use std::fs;
-        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    #[test]
+    fn flycheck_kills_superseded_runs() {
+        use std::os::unix::fs::PermissionsExt;
 
-        use super::*;
+        let tmp = temp_dir("kill");
+        let dir = tmp.path();
+        let script = dir.join("fake-narrac");
+        let marker = dir.join("ran");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ ! -f \"{}\" ]; then\n  touch \"{}\"\n  exec sleep 10\nfi\n",
+                marker.display(),
+                marker.display(),
+            ),
+        )
+        .expect("write script");
+        let mut perms = fs::metadata(&script).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).expect("chmod");
 
-        struct TempDir(PathBuf);
+        let target = dir.join("main.nra");
+        fs::write(&target, "export function f(): int { return 0 }\n").expect("write target");
 
-        impl TempDir {
-            fn path(&self) -> &std::path::Path {
-                &self.0
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = FlycheckHandle::new(script, tx);
+        let spec = CheckSpec {
+            key: target.display().to_string(),
+            target: target.clone(),
+            dependents: false,
+            hash_roots: vec![target],
+            base_dir: dir.to_path_buf(),
+            is_single_file: true,
+            fallback_path: None,
+        };
+
+        let _g1 = handle.trigger(spec.clone());
+        // Wait until first run starts sleeping
+        for _ in 0..500 {
+            if marker.exists() {
+                break;
             }
-        }
-
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                drop(fs::remove_dir_all(&self.0));
+            if let Ok(FlycheckEvent::Error { message, .. }) = rx.try_recv() {
+                panic!("first invocation failed to start: {message}");
             }
+            std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(marker.exists(), "first invocation should have started");
 
-        fn temp_dir(name: &str) -> TempDir {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let dir = std::env::temp_dir().join(format!(
-                "nox_flycheck_{name}_{}_{nanos}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&dir).expect("create temp dir");
-            TempDir(dir)
-        }
-
-        #[test]
-        fn flycheck_runs_narrac_and_caches_by_content_hash() {
-            let tmp = temp_dir("cache");
-            let dir = tmp.path();
-            let src = dir.join("src");
-            fs::create_dir_all(&src).expect("create src");
-            fs::write(
-                dir.join("narra.toml"),
-                "[package]\nname = \"app\"\n\n[[binary]]\nname = \"app\"\nentry = \"main.run\"\n",
-            )
-            .expect("write manifest");
-            let main = src.join("main.nra");
-            fs::write(
-                &main,
-                "export function run(arguments: Array<string>): int {\n  return \"bad\"\n}\n",
-            )
-            .expect("write main");
-
-            let (tx, rx) = crossbeam_channel::unbounded();
-            let handle = FlycheckHandle::new(PathBuf::from("narrac"), tx);
-            let spec = CheckSpec {
-                key: dir.display().to_string(),
-                target: dir.to_path_buf(),
-                dependents: false,
-                hash_roots: vec![dir.to_path_buf()],
-                base_dir: dir.to_path_buf(),
-                is_single_file: false,
-                fallback_path: Some(main.clone()),
-            };
-
-            let g1 = handle.trigger(spec.clone());
-            let ev1 = rx
-                .recv_timeout(Duration::from_secs(15))
-                .expect("first flycheck");
-            match ev1 {
-                FlycheckEvent::Finished {
-                    generation,
+        let g2 = handle.trigger(spec);
+        let ev = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("second invocation should finish quickly after killing first");
+        match ev {
+            FlycheckEvent::Finished {
+                generation,
+                diagnostics,
+                ..
+            } => {
+                assert_eq!(generation, g2);
+                assert_eq!(
                     diagnostics,
-                    cached,
-                    ..
-                } => {
-                    assert_eq!(generation, g1);
-                    assert!(!cached);
-                    assert_eq!(diagnostics.len(), 1);
-                    assert_eq!(diagnostics[0].code, "E0119");
-                    assert_eq!(diagnostics[0].path, main);
-                }
-                FlycheckEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+                    Vec::new(),
+                    "superseded script outputs no diagnostics"
+                );
             }
-
-            // Unchanged contents hit cache without re-running narrac
-            let g2 = handle.trigger(spec.clone());
-            let ev2 = rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("cached flycheck");
-            match ev2 {
-                FlycheckEvent::Finished {
-                    generation,
-                    diagnostics,
-                    cached,
-                    ..
-                } => {
-                    assert_eq!(generation, g2);
-                    assert!(cached);
-                    assert_eq!(diagnostics.len(), 1);
-                }
-                FlycheckEvent::Error { message, .. } => panic!("unexpected error: {message}"),
-            }
-
-            // Fixing the file invalidates the hash and clears diagnostics
-            fs::write(
-                &main,
-                "export function run(arguments: Array<string>): int {\n  return 0\n}\n",
-            )
-            .expect("fix main");
-            let g3 = handle.trigger(spec);
-            let ev3 = rx
-                .recv_timeout(Duration::from_secs(15))
-                .expect("recheck flycheck");
-            match ev3 {
-                FlycheckEvent::Finished {
-                    generation,
-                    diagnostics,
-                    cached,
-                    ..
-                } => {
-                    assert_eq!(generation, g3);
-                    assert!(!cached);
-                    assert_eq!(diagnostics, Vec::new(), "fixed file has no diagnostics");
-                }
-                FlycheckEvent::Error { message, .. } => panic!("unexpected error: {message}"),
-            }
+            FlycheckEvent::Error { message, .. } => panic!("unexpected error: {message}"),
         }
-
-        #[test]
-        fn flycheck_kills_superseded_runs() {
-            use std::os::unix::fs::PermissionsExt;
-
-            let tmp = temp_dir("kill");
-            let dir = tmp.path();
-            let script = dir.join("fake-narrac");
-            let marker = dir.join("ran");
-            fs::write(
-                &script,
-                format!(
-                    "#!/bin/sh\nif [ ! -f \"{}\" ]; then\n  touch \"{}\"\n  exec sleep 10\nfi\n",
-                    marker.display(),
-                    marker.display(),
-                ),
-            )
-            .expect("write script");
-            let mut perms = fs::metadata(&script).expect("meta").permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&script, perms).expect("chmod");
-
-            let target = dir.join("main.nra");
-            fs::write(&target, "export function f(): int { return 0 }\n").expect("write target");
-
-            let (tx, rx) = crossbeam_channel::unbounded();
-            let handle = FlycheckHandle::new(script, tx);
-            let spec = CheckSpec {
-                key: target.display().to_string(),
-                target: target.clone(),
-                dependents: false,
-                hash_roots: vec![target],
-                base_dir: dir.to_path_buf(),
-                is_single_file: true,
-                fallback_path: None,
-            };
-
-            let _g1 = handle.trigger(spec.clone());
-            // Wait until first run starts sleeping
-            for _ in 0..500 {
-                if marker.exists() {
-                    break;
-                }
-                if let Ok(FlycheckEvent::Error { message, .. }) = rx.try_recv() {
-                    panic!("first invocation failed to start: {message}");
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            assert!(marker.exists(), "first invocation should have started");
-
-            let g2 = handle.trigger(spec);
-            let ev = rx
-                .recv_timeout(Duration::from_secs(10))
-                .expect("second invocation should finish quickly after killing first");
-            match ev {
-                FlycheckEvent::Finished {
-                    generation,
-                    diagnostics,
-                    ..
-                } => {
-                    assert_eq!(generation, g2);
-                    assert_eq!(
-                        diagnostics,
-                        Vec::new(),
-                        "superseded script outputs no diagnostics"
-                    );
-                }
-                FlycheckEvent::Error { message, .. } => panic!("unexpected error: {message}"),
-            }
-            assert!(rx.try_recv().is_err(), "superseded run must not emit");
-        }
+        assert!(rx.try_recv().is_err(), "superseded run must not emit");
     }
 }

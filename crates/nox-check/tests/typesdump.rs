@@ -227,10 +227,6 @@ mod tests {
 
     #[test]
     fn diff_types_matches_narrac() {
-        if Command::new("narrac").arg("--version").output().is_err() {
-            println!("typesdump: skipped (narrac not on PATH)");
-            return;
-        }
         let mut targets = vec![
             narra_src().join("selfhost"),
             narra_src().join("selfhost/tests"),
@@ -248,7 +244,9 @@ mod tests {
         for dir in &targets {
             let output = Command::new("narrac")
                 .arg("types")
-                .arg(dir)
+                .arg(nox_project::textops::clean_windows_path(
+                    &dir.to_string_lossy(),
+                ))
                 .output()
                 .expect("run narrac types");
             let rc = output.status.code().unwrap_or(-1);

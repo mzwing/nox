@@ -32,7 +32,7 @@ mod tests {
     fn run_narrac_parse(path: &Path) -> Result<String, String> {
         let output = Command::new("narrac")
             .arg("parse")
-            .arg(path)
+            .arg(path.to_string_lossy().replace('\\', "/"))
             .output()
             .expect("run narrac parse");
         match output.status.code() {
@@ -48,10 +48,6 @@ mod tests {
 
     #[test]
     fn test_differential_narrac_parse() {
-        if Command::new("narrac").arg("--version").output().is_err() {
-            println!("differential: skipped (narrac not on PATH)");
-            return;
-        }
         let narra_src =
             std::env::var("NARRA_SRC").expect("NARRA_SRC must be set (run via devenv shell)");
         let root = PathBuf::from(narra_src);

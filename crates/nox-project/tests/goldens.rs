@@ -189,13 +189,17 @@ mod tests {
         }
     }
 
-    fn run_narrac_pkg(path: &Path) -> Option<(i32, String, String)> {
-        let output = Command::new("narrac").arg("pkg").arg(path).output().ok()?;
-        Some((
+    fn run_narrac_pkg(path: &str) -> (i32, String, String) {
+        let output = Command::new("narrac")
+            .arg("pkg")
+            .arg(path)
+            .output()
+            .expect("run narrac pkg");
+        (
             output.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
-        ))
+        )
     }
 
     #[test]
@@ -296,7 +300,9 @@ mod tests {
             |&name| {
                 let case_dir = ws_root.join(name);
                 let app_dir = case_dir.join("root/app");
-                let loaded = modules::load(app_dir.to_str().expect("utf-8 path"));
+                let app_dir_str =
+                    nox_project::textops::clean_windows_path(&app_dir.to_string_lossy());
+                let loaded = modules::load(&app_dir_str);
                 let error_txt = case_dir.join("error.txt");
                 if error_txt.exists() {
                     let want = fs::read_to_string(&error_txt).map_err(|err| err.to_string())?;
@@ -314,16 +320,15 @@ mod tests {
                     if pkg.name != "app" {
                         return Err(format!("expected package app, got {}", pkg.name));
                     }
-                    if let Some((rc, stdout, _)) = run_narrac_pkg(&app_dir) {
-                        if rc != 0 {
-                            return Err(format!("narrac pkg exited {rc}"));
-                        }
-                        let got = modules::dump(&pkg);
-                        if got != stdout {
-                            return Err(format!(
-                                "dump differs from narrac pkg:\nwant:\n{stdout}\ngot:\n{got}"
-                            ));
-                        }
+                    let (rc, stdout, _) = run_narrac_pkg(&app_dir_str);
+                    if rc != 0 {
+                        return Err(format!("narrac pkg exited {rc}"));
+                    }
+                    let got = modules::dump(&pkg);
+                    if got != stdout {
+                        return Err(format!(
+                            "dump differs from narrac pkg:\nwant:\n{stdout}\ngot:\n{got}"
+                        ));
                     }
                     Ok(())
                 }
@@ -367,24 +372,20 @@ mod tests {
     fn packages() {
         let _guard = ENV_LOCK.lock();
         let packages_dir = narra_src().join("testdata/packages");
-        let has_narrac = Command::new("narrac").arg("--version").output().is_ok();
         let mut targets: Vec<PathBuf> = sorted_dirs(&packages_dir)
             .into_iter()
             .filter(|dir| {
                 let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 !matches!(name, "c-packages" | "c-sources" | "errors" | "outside_nra")
-                    && (has_narrac || name != "workspaces")
             })
             .collect();
-        if has_narrac {
-            targets.extend(sorted_dirs(&packages_dir.join("errors")));
-            for rel in [
-                "c-packages/upstream_in_root/root/app",
-                "c-packages/upstream_without_tag/root/app",
-                "c-sources/failure/root",
-            ] {
-                targets.push(packages_dir.join(rel));
-            }
+        targets.extend(sorted_dirs(&packages_dir.join("errors")));
+        for rel in [
+            "c-packages/upstream_in_root/root/app",
+            "c-packages/upstream_without_tag/root/app",
+            "c-sources/failure/root",
+        ] {
+            targets.push(packages_dir.join(rel));
         }
         targets.push(packages_dir.join("c-sources/spaces/root"));
         targets.push(narra_src().join("selfhost"));
@@ -400,42 +401,31 @@ mod tests {
             &targets,
             |dir| dir.display().to_string(),
             |dir| {
-                let original = std::env::current_dir().expect("cwd");
-                let _dir_guard = DirGuard { original };
-                std::env::set_current_dir(dir).map_err(|err| format!("chdir: {err}"))?;
-                let got_res = modules::load(".");
-                if has_narrac {
-                    let (rc, stdout, stderr) = run_narrac_pkg(Path::new("."))
-                        .ok_or_else(|| "failed to run narrac".to_owned())?;
-                    match (rc, got_res) {
-                        (0, Ok(pkg)) => {
-                            let got = modules::dump(&pkg);
-                            if got != stdout {
-                                return Err(format!(
-                                    "stdout mismatch:\nwant:\n{stdout}\ngot:\n{got}"
-                                ));
-                            }
-                        }
-                        (1, Err(errs)) => {
-                            let got = modules::error_text(&errs);
-                            if got != stderr {
-                                return Err(format!(
-                                    "stderr mismatch:\nwant:\n{stderr}\ngot:\n{got}"
-                                ));
-                            }
-                        }
-                        (rc, Ok(_)) => {
-                            return Err(format!("narrac exited {rc} ({stderr}), we returned Ok"));
-                        }
-                        (rc, Err(errs)) => {
-                            return Err(format!(
-                                "narrac exited {rc} ({stdout}), we returned Err:\n{}",
-                                modules::error_text(&errs)
-                            ));
+                let clean_dir = nox_project::textops::clean_windows_path(&dir.to_string_lossy());
+                let got_res = modules::load(&clean_dir);
+                let (rc, stdout, stderr) = run_narrac_pkg(&clean_dir);
+                match (rc, got_res) {
+                    (0, Ok(pkg)) => {
+                        let got = modules::dump(&pkg);
+                        if got != stdout {
+                            return Err(format!("stdout mismatch:\nwant:\n{stdout}\ngot:\n{got}"));
                         }
                     }
-                } else {
-                    got_res.map_err(|errs| modules::error_text(&errs))?;
+                    (1, Err(errs)) => {
+                        let got = modules::error_text(&errs);
+                        if got != stderr {
+                            return Err(format!("stderr mismatch:\nwant:\n{stderr}\ngot:\n{got}"));
+                        }
+                    }
+                    (rc, Ok(_)) => {
+                        return Err(format!("narrac exited {rc} ({stderr}), we returned Ok"));
+                    }
+                    (rc, Err(errs)) => {
+                        return Err(format!(
+                            "narrac exited {rc} ({stdout}), we returned Err:\n{}",
+                            modules::error_text(&errs)
+                        ));
+                    }
                 }
                 Ok(())
             },
