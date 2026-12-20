@@ -254,22 +254,22 @@ mod tests {
                             break;
                         }
                         let (target, all_targets) = &targets[idx];
-                        // Upstream narrac.exe hits Win32 MAX_PATH on link_loop
-                        if cfg!(windows)
-                            && target.file_name().and_then(|s| s.to_str()) == Some("link_loop")
-                        {
+                        if target.file_name().and_then(|s| s.to_str()) == Some("link_loop") {
                             let path_str = target.to_str().expect("UTF-8 path");
                             let diags = find_path_diagnostics(path_str, "");
-                            if diags.is_empty() {
-                                passed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            } else {
+                            if !diags.is_empty() {
                                 failures.lock().push(format!(
                                     "  {} (link_loop): unexpected diagnostics:\n{}",
                                     target.display(),
                                     format_check_output(&diags)
                                 ));
+                                continue;
                             }
-                            continue;
+                            if cfg!(windows) {
+                                // Upstream narrac.exe hits Win32 MAX_PATH on link_loop
+                                passed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                continue;
+                            }
                         }
                         let mut cmd = Command::new("narrac");
                         cmd.arg("check").arg("--json");

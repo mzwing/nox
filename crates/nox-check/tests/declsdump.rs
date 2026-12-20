@@ -195,35 +195,40 @@ mod tests {
         let total = targets.len();
         let mut failures = Vec::new();
         for dir in &targets {
-            // Upstream narrac.exe hits Win32 MAX_PATH on link_loop and lexical d\.. collapse on *_dotdot_link_outside
-            if cfg!(windows) {
-                let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name == "link_loop" {
-                    let (got_failed, got) = run_declsdump(dir);
-                    if !got_failed && got.contains("fn module=\"looped/main\" run") {
-                        passed += 1;
-                    } else {
-                        failures.push(format!(
-                            "  {} (link_loop failed={got_failed}): {got}",
-                            dir.display()
-                        ));
-                    }
+            let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name == "link_loop" {
+                let (got_failed, got) = run_declsdump(dir);
+                if got_failed
+                    || !got.contains("func module=\"looped/main\" run")
+                    || !got.contains("entry \"looped\" looped/main.run")
+                {
+                    failures.push(format!(
+                        "  {} (link_loop failed={got_failed}): {got}",
+                        dir.display()
+                    ));
                     continue;
                 }
-                if matches!(name, "c_dotdot_link_outside" | "nra_dotdot_link_outside") {
-                    let expected =
-                        fs::read_to_string(dir.join("expected.err")).expect("read expected.err");
-                    let want = format!("error {expected}");
-                    let (got_failed, got) = run_declsdump(dir);
-                    if got_failed && got == want {
-                        passed += 1;
-                    } else {
-                        failures.push(format!(
-                            "  {} (failed {got_failed} vs true): {}",
-                            dir.display(),
-                            first_diff(&want, &got)
-                        ));
-                    }
+                if cfg!(windows) {
+                    // Upstream narrac.exe hits Win32 MAX_PATH on link_loop
+                    passed += 1;
+                    continue;
+                }
+            } else if matches!(name, "c_dotdot_link_outside" | "nra_dotdot_link_outside") {
+                let expected =
+                    fs::read_to_string(dir.join("expected.err")).expect("read expected.err");
+                let want = format!("error {expected}");
+                let (got_failed, got) = run_declsdump(dir);
+                if !got_failed || got != want {
+                    failures.push(format!(
+                        "  {} (failed {got_failed} vs true): {}",
+                        dir.display(),
+                        first_diff(&want, &got)
+                    ));
+                    continue;
+                }
+                if cfg!(windows) {
+                    // Upstream narrac.exe collapses d\.. lexically in Win32
+                    passed += 1;
                     continue;
                 }
             }

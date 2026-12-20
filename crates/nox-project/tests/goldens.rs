@@ -403,31 +403,34 @@ mod tests {
             |dir| {
                 let clean_dir = nox_project::textops::clean_windows_path(&dir.to_string_lossy());
                 let got_res = modules::load(&clean_dir);
-                // Upstream narrac.exe hits Win32 MAX_PATH on link_loop and lexical d\.. collapse on *_dotdot_link_outside
-                if cfg!(windows) {
-                    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    if name == "link_loop" {
-                        let pkg = got_res.map_err(|errs| modules::error_text(&errs))?;
-                        if pkg.name != "looped" || pkg.modules.len() != 1 {
-                            return Err(format!(
-                                "unexpected link_loop package: {} ({} modules)",
-                                pkg.name,
-                                pkg.modules.len()
-                            ));
-                        }
+                let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name == "link_loop" {
+                    let pkg = got_res.as_ref().map_err(|errs| modules::error_text(errs))?;
+                    if pkg.name != "looped" || pkg.modules.len() != 1 {
+                        return Err(format!(
+                            "unexpected link_loop package: {} ({} modules)",
+                            pkg.name,
+                            pkg.modules.len()
+                        ));
+                    }
+                    if cfg!(windows) {
+                        // Upstream narrac.exe hits Win32 MAX_PATH on link_loop
                         return Ok(());
                     }
-                    if matches!(name, "c_dotdot_link_outside" | "nra_dotdot_link_outside") {
-                        let errs = got_res
-                            .err()
-                            .ok_or_else(|| "expected error, got Ok".to_owned())?;
-                        let got = modules::error_text(&errs);
-                        let expected = fs::read_to_string(dir.join("expected.err"))
-                            .map_err(|e| e.to_string())?;
-                        let want = format!("error {expected}");
-                        if got != want {
-                            return Err(format!("stderr mismatch:\nwant:\n{want}\ngot:\n{got}"));
-                        }
+                } else if matches!(name, "c_dotdot_link_outside" | "nra_dotdot_link_outside") {
+                    let errs = got_res
+                        .as_ref()
+                        .err()
+                        .ok_or_else(|| "expected error, got Ok".to_owned())?;
+                    let got = modules::error_text(errs);
+                    let expected =
+                        fs::read_to_string(dir.join("expected.err")).map_err(|e| e.to_string())?;
+                    let want = format!("error {expected}");
+                    if got != want {
+                        return Err(format!("stderr mismatch:\nwant:\n{want}\ngot:\n{got}"));
+                    }
+                    if cfg!(windows) {
+                        // Upstream narrac.exe collapses d\.. lexically in Win32
                         return Ok(());
                     }
                 }

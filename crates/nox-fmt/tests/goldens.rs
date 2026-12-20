@@ -103,10 +103,14 @@ mod tests {
                 continue;
             };
             for entry in entries.filter_map(Result::ok) {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
                 let path = entry.path();
-                if path.is_dir() {
+                if kind.is_dir() {
                     stack.push(path);
-                } else if path.extension().and_then(|s| s.to_str()) == Some("nra") {
+                } else if kind.is_file() && path.extension().and_then(|s| s.to_str()) == Some("nra")
+                {
                     out.push(path);
                 }
             }

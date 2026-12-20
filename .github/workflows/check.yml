@@ -138,4 +138,4 @@ jobs:
       - name: Test
         run: |
           narrac --version
-          cargo test --workspace --locked
+          cargo test --workspace --locked --no-fail-fast

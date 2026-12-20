@@ -20,17 +20,24 @@ mod tests {
     }
 
     fn collect_nra_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-            .expect("read dir")
-            .filter_map(|entry| Some(entry.ok()?.path()))
-            .collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                collect_nra_recursive(&path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("nra") {
-                out.push(path);
+        let mut children = Vec::new();
+        let mut files = Vec::new();
+        for entry in fs::read_dir(dir).expect("read dir").filter_map(Result::ok) {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                children.push(path);
+            } else if kind.is_file() && path.extension().and_then(|e| e.to_str()) == Some("nra") {
+                files.push(path);
             }
+        }
+        files.sort();
+        out.extend(files);
+        children.sort();
+        for child in children {
+            collect_nra_recursive(&child, out);
         }
     }
 
