@@ -1,0 +1,18 @@
+[package]
+name = "nox-project"
+description = "Narra manifests, workspaces, dependencies, module discovery and embedded std"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+nox-syntax.workspace = true
+rustc-hash.workspace = true
+smol_str.workspace = true
+xxhash-rust.workspace = true
+
+[lints]
+workspace = true

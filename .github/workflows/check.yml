@@ -1,0 +1,116 @@
+name: Check Codebase
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    # A custom shell string runs a bare `bash {0}` and only the built-in `bash` shell adds -eo pipefail, so spell it out to make a failing command abort the step
+    shell: devenv shell -- bash -eo pipefail {0}
+
+jobs:
+  check:
+    name: Check Codebase (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-cache.service.mzwing.eu.org
+            extra-trusted-public-keys = nix-cache.service.mzwing.eu.org-1:ZI+74ziFu8O5j5jSAz45VTPo09uLYH7O8F2dBYBQYsk=
+
+      - name: Use the devenv cache
+        uses: cachix/cachix-action@v18
+        with:
+          name: devenv
+
+      - name: Install devenv
+        shell: bash
+        run: nix profile add nixpkgs#devenv
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'devenv.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Lint
+        run: lint
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  # Nix and devenv do not run on Windows, so this job installs the toolchain and Narra sources directly
+  windows:
+    name: Check Codebase (windows-latest)
+    runs-on: windows-latest
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      NARRA_SRC: ${{ github.workspace }}/narra-src
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Checkout Narra sources
+        uses: actions/checkout@v7
+        with:
+          repository: lxsmnsyc/narra
+          ref: v0.3.3
+          path: narra-src
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Check Rust formatting and lints
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- \
+            -D warnings \
+            -Z "crate-attr=feature(strict_provenance_lints, non_exhaustive_omitted_patterns_lint, unqualified_local_imports, must_not_suspend)" \
+            -W implicit-provenance-casts \
+            -W non-exhaustive-omitted-patterns \
+            -W unqualified-local-imports \
+            -W must-not-suspend
+          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
+
+      - name: Test
+        run: cargo test --workspace --locked

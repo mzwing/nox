@@ -1,0 +1,132 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+authors = ["mzwing"]
+edition = "2024"
+license = "MIT"
+publish = false
+repository = "https://github.com/mzwing/nox"
+version = "0.1.0"
+
+[workspace.dependencies]
+crossbeam-channel = "0.5"
+indexmap = "2"
+libc = "0.2"
+lsp-types = "0.97"
+nox-check = { path = "crates/nox-check" }
+nox-config = { path = "crates/nox-config" }
+nox-db = { path = "crates/nox-db" }
+nox-flycheck = { path = "crates/nox-flycheck" }
+nox-fmt = { path = "crates/nox-fmt" }
+nox-ide = { path = "crates/nox-ide" }
+nox-lint = { path = "crates/nox-lint" }
+nox-project = { path = "crates/nox-project" }
+nox-syntax = { path = "crates/nox-syntax" }
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+smol_str = "0.3"
+stacker = "0.1"
+xxhash-rust = { version = "0.8", features = ["xxh3", "xxh32"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = "symbols"
+
+[workspace.lints.rust]
+ambiguous_negative_literals = "warn"
+closure_returning_async_block = "warn"
+deref_into_dyn_supertrait = "warn"
+ffi_unwind_calls = "warn"
+future_incompatible = { level = "warn", priority = -1 }
+let_underscore = { level = "warn", priority = -1 }
+linker_info = "warn"
+macro_use_extern_crate = "warn"
+meta_variable_misuse = "warn"
+missing_abi = "warn"
+missing_copy_implementations = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+missing_unsafe_on_extern = "deny"
+non_ascii_idents = "deny"
+nonstandard_style = { level = "warn", priority = -1 }
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+refining_impl_trait = { level = "warn", priority = -1 }
+rust_2018_idioms = { level = "warn", priority = -1 }
+rust_2024_compatibility = { level = "warn", priority = -1 }
+single_use_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unnameable_types = "warn"
+unreachable_pub = "warn"
+unsafe_attr_outside_unsafe = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused = { level = "warn", priority = -1 }
+unused_crate_dependencies = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.rustdoc]
+all = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+cargo = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+as_pointer_underscore = "warn"
+as_underscore = "warn"
+assertions_on_result_states = "warn"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+deref_by_slicing = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+enum_glob_use = "warn"
+lossy_float_literal = "warn"
+mem_forget = "warn"
+missing_assert_message = "warn"
+multiple_unsafe_ops_per_block = "warn"
+mutex_atomic = "warn"
+needless_for_each = "warn"
+needless_raw_strings = "warn"
+pointer_format = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+# Conflicts with rustc unreachable_pub for crate-internal items in private modules
+redundant_pub_crate = "allow"
+redundant_type_annotations = "warn"
+ref_option = "warn"
+renamed_function_params = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+same_name_method = "warn"
+semicolon_outside_block = "warn"
+str_to_string = "warn"
+string_add = "warn"
+tests_outside_test_module = "warn"
+todo = "warn"
+# Faithful port keeps upstream function bodies whole
+too_many_lines = "allow"
+try_err = "warn"
+undocumented_unsafe_blocks = "deny"
+uninhabited_references = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+unneeded_field_pattern = "warn"
+unseparated_literal_suffix = "warn"
+unwrap_used = "warn"
+verbose_file_reads = "warn"
+wildcard_imports = "warn"
+wrong_self_convention = "warn"

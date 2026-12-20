@@ -1,0 +1,185 @@
+//! The registry rows of `std/fs`
+
+use super::builtins::StdFuncRow;
+
+pub(crate) const FS_FUNCS: &[StdFuncRow] = &[
+    StdFuncRow {
+        name: "Fs.appendText",
+        module: "std/fs",
+        key: "appendText",
+        parameters: &["string", "string"],
+        parameter_names: &["path", "text"],
+        result: "Result<int, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Adds `text` to the end of the file and gives the number of bytes written, creating the file when it is missing.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.copyFile",
+        module: "std/fs",
+        key: "copyFile",
+        parameters: &["string", "string"],
+        parameter_names: &["from", "to"],
+        result: "Result<int, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Copies the bytes of a file to `to`, which is created or replaced, and gives the number of bytes copied. A folder as the source, or the same file as both paths, is an `Err`.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.createDir",
+        module: "std/fs",
+        key: "createDir",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "Result<bool, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Creates one folder. A missing parent or a path that already exists is an `Err`.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.createDirAll",
+        module: "std/fs",
+        key: "createDirAll",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "Result<bool, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Creates the folder and every missing parent, and gives `Ok(false)` when the folder was already there. A file at the path is an `Err`.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.exists",
+        module: "std/fs",
+        key: "exists",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "bool",
+        effects: &["io"],
+        doc: "Tells whether a file or folder is at the path, following links.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.isDir",
+        module: "std/fs",
+        key: "isDir",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "bool",
+        effects: &["io"],
+        doc: "Tells whether the path names a folder, following links. A missing path gives `false`.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.listDir",
+        module: "std/fs",
+        key: "listDir",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "Result<Array<string>, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Gives the names in a folder, sorted by bytes, without `.` and `..`. A name that is not valid UTF-8 is an `Err`.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.readBytes",
+        module: "std/fs",
+        key: "readBytes",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "Result<bytes, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Reads a whole file as bytes.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.readText",
+        module: "std/fs",
+        key: "readText",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "Result<string, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Reads a whole file as text. A file that is not valid UTF-8 is an `Err`.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.removeDir",
+        module: "std/fs",
+        key: "removeDir",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "Result<bool, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Removes an empty folder. A folder with entries in it is an `Err`.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.removeDirAll",
+        module: "std/fs",
+        key: "removeDirAll",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "Result<bool, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        note: "removes a folder and everything in it without following links; Ok(false) when missing; refuses an empty path, a root and a path ending in . or ..; stops at the first entry it cannot remove, names it and leaves the rest; crosses mount points as rm -rf does; WASI holds one descriptor per folder level",
+        doc: "Removes a folder and everything in it.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.removeFile",
+        module: "std/fs",
+        key: "removeFile",
+        parameters: &["string"],
+        parameter_names: &["path"],
+        result: "Result<bool, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Removes a file. A folder or a missing file is an `Err`.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.rename",
+        module: "std/fs",
+        key: "rename",
+        parameters: &["string", "string"],
+        parameter_names: &["from", "to"],
+        result: "Result<bool, string>",
+        effects: &["io", "alloc"],
+        check: "fixed",
+        doc: "Moves a file or folder to a new path, replacing a file already there. The error message names both paths.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.writeBytes",
+        module: "std/fs",
+        key: "writeBytes",
+        parameters: &["string", "bytes"],
+        parameter_names: &["path", "data"],
+        result: "Result<int, string>",
+        effects: &["io"],
+        check: "fixed",
+        doc: "Writes `data` as the whole file, creating or replacing it, and gives the number of bytes written.",
+        ..StdFuncRow::DEFAULT
+    },
+    StdFuncRow {
+        name: "Fs.writeText",
+        module: "std/fs",
+        key: "writeText",
+        parameters: &["string", "string"],
+        parameter_names: &["path", "text"],
+        result: "Result<int, string>",
+        effects: &["io"],
+        check: "fixed",
+        doc: "Writes `text` as the whole file, creating or replacing it, and gives the number of bytes written.",
+        ..StdFuncRow::DEFAULT
+    },
+];

@@ -1,0 +1,21 @@
+[package]
+name = "nox-syntax"
+description = "Narra lexer, parser, AST, trivia and dumps"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+rustc-hash.workspace = true
+smol_str.workspace = true
+stacker.workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

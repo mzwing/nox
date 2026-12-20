@@ -1,0 +1,4817 @@
+//! Diagnostic codes, explanations and JSON formatting, ported from `driver/diagnostics.nra`
+//! and `tools/queryjson.nra`
+
+use std::fmt::Write as _;
+
+use nox_syntax::ast::Pos;
+use nox_syntax::fixes::Fix;
+use nox_syntax::parser;
+
+/// Format template registered for a diagnostic code
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeRow {
+    /// Diagnostic code identifier (such as `"E0001"`)
+    pub code: &'static str,
+    /// printf-style message format template
+    pub format: &'static str,
+}
+
+/// Long explanation text printed by `explain` for a diagnostic code
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Explanation {
+    /// Diagnostic code identifier (such as `"E0001"`)
+    pub code: &'static str,
+    /// Multi-line explanation and fix guidance
+    pub text: &'static str,
+}
+
+/// Returns all registered diagnostic code templates
+#[must_use]
+pub const fn get_code_rows() -> &'static [CodeRow] {
+    CODE_ROWS
+}
+
+/// Returns whether `code` appears in [`CODE_ROWS`]
+#[must_use]
+pub fn is_known_code(code: &str) -> bool {
+    CODE_ROWS.iter().any(|row| row.code == code)
+}
+
+/// Formats the message template and long explanation for `input` (case-insensitive)
+///
+/// # Errors
+/// Returns an error message when no diagnostic code matches `input`
+pub fn explain_code(input: &str) -> Result<String, String> {
+    let code = input.to_ascii_uppercase();
+    // A code with several formats prints the last one
+    let Some(format) = CODE_ROWS
+        .iter()
+        .rev()
+        .find(|row| row.code == code)
+        .map(|row| row.format)
+    else {
+        return Err(format!(
+            "unknown diagnostic code {}",
+            parser::quote_go(&code)
+        ));
+    };
+
+    let mut text = format!("{code}: {format}\n");
+    for explanation in EXPLANATIONS {
+        if explanation.code == code {
+            let _ = write!(text, "\n{}\n", explanation.text);
+        }
+    }
+
+    Ok(text)
+}
+
+fn push_quoted_json(out: &mut String, text: &str) {
+    out.push('"');
+    for character in text.chars() {
+        let code = character as u32;
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            _ if code < 32 => {
+                let _ = write!(out, "\\u{code:04x}");
+            }
+            _ => out.push(character),
+        }
+    }
+    out.push('"');
+}
+
+/// Quotes and escapes `text` as a JSON string literal
+#[must_use]
+pub fn quote_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    push_quoted_json(&mut out, text);
+
+    out
+}
+
+fn write_code_entry_json(out: &mut String, code: &str, rows: &[CodeRow]) {
+    out.push_str("{\"code\":");
+    push_quoted_json(out, code);
+    out.push_str(",\"messages\":[");
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_quoted_json(out, row.format);
+    }
+    out.push_str("],\"explanation\":");
+    if let Some(explanation) = EXPLANATIONS.iter().rfind(|entry| entry.code == code) {
+        push_quoted_json(out, explanation.text);
+    } else {
+        out.push_str("null");
+    }
+    out.push('}');
+}
+
+/// Serializes all diagnostic codes, message templates, and explanations as a JSON array
+#[must_use]
+pub fn write_code_list_json() -> String {
+    let mut out = String::from("[\n");
+    let mut first_entry = true;
+    let mut index = 0_usize;
+    while index < CODE_ROWS.len() {
+        let code = CODE_ROWS[index].code;
+        let start = index;
+        while index < CODE_ROWS.len() && CODE_ROWS[index].code == code {
+            index += 1;
+        }
+        if !first_entry {
+            out.push_str(",\n");
+        }
+        first_entry = false;
+        write_code_entry_json(&mut out, code, &CODE_ROWS[start..index]);
+    }
+    out.push_str("\n]\n");
+
+    out
+}
+
+fn write_pair(out: &mut String, pos: Pos) {
+    let _ = write!(out, "[{},{}]", pos.line, pos.column);
+}
+
+fn write_range(out: &mut String, start: Pos, end: Pos) {
+    out.push_str("{\"start\":");
+    write_pair(out, start);
+    out.push_str(",\"end\":");
+    write_pair(out, end);
+    out.push('}');
+}
+
+/// Serializes one diagnostic and its quick fixes as a JSON object
+#[must_use]
+pub fn write_diagnostic_json(
+    file: &str,
+    pos: Pos,
+    code: &str,
+    message: &str,
+    fixes: &[Fix],
+) -> String {
+    // Range has zero width (start == end) since diagnostics carry only a point position
+    let mut out = String::new();
+    out.push_str("{\"code\":");
+    push_quoted_json(&mut out, code);
+    out.push_str(",\"severity\":\"error\",\"message\":");
+    push_quoted_json(&mut out, message);
+    out.push_str(",\"file\":");
+    push_quoted_json(&mut out, file);
+    out.push_str(",\"range\":");
+    write_range(&mut out, pos, pos);
+    out.push_str(",\"fixes\":[");
+    for (fix_index, fix) in fixes.iter().enumerate() {
+        if fix_index > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"title\":");
+        push_quoted_json(&mut out, &fix.title);
+        out.push_str(",\"edits\":[");
+        for (edit_index, edit) in fix.edits.iter().enumerate() {
+            if edit_index > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"file\":");
+            push_quoted_json(&mut out, file);
+            out.push_str(",\"range\":");
+            write_range(&mut out, edit.start, edit.end);
+            out.push_str(",\"text\":");
+            push_quoted_json(&mut out, &edit.text);
+            out.push('}');
+        }
+        out.push_str("]}");
+    }
+    out.push_str("]}");
+
+    out
+}
+
+/// Registered diagnostic code format rows ordered by code
+pub const CODE_ROWS: &[CodeRow] = &[
+    CodeRow {
+        code: "E0001",
+        format: "unterminated block comment",
+    },
+    CodeRow {
+        code: "E0002",
+        format: "a character literal holds exactly one character; use double quotes for strings",
+    },
+    CodeRow {
+        code: "E0003",
+        format: "semicolons are not used; end the statement with a line break",
+    },
+    CodeRow {
+        code: "E0004",
+        format: "unexpected character %q",
+    },
+    CodeRow {
+        code: "E0005",
+        format: "unterminated escape",
+    },
+    CodeRow {
+        code: "E0006",
+        format: "expected { after \\u",
+    },
+    CodeRow {
+        code: "E0007",
+        format: "invalid \\u escape",
+    },
+    CodeRow {
+        code: "E0008",
+        format: "unknown escape \\%c",
+    },
+    CodeRow {
+        code: "E0009",
+        format: "unterminated literal",
+    },
+    CodeRow {
+        code: "E0010",
+        format: "unterminated template string",
+    },
+    CodeRow {
+        code: "E0011",
+        format: "expected %q, found %s",
+    },
+    CodeRow {
+        code: "E0012",
+        format: "expected a name, found %s",
+    },
+    CodeRow {
+        code: "E0013",
+        format: "expected the end of the statement, found %s",
+    },
+    CodeRow {
+        code: "E0014",
+        format: "use `import * as Name from \"path\"` or `import { a, b } from \"path\"`; there are no default imports",
+    },
+    CodeRow {
+        code: "E0015",
+        format: "expected a module path string",
+    },
+    CodeRow {
+        code: "E0016",
+        format: "implement blocks cannot be exported; export the trait and the type",
+    },
+    CodeRow {
+        code: "E0017",
+        format: "tests cannot be exported",
+    },
+    CodeRow {
+        code: "E0018",
+        format: "expected the test name as a string",
+    },
+    CodeRow {
+        code: "E0019",
+        format: "expected a declaration, found %s",
+    },
+    CodeRow {
+        code: "E0020",
+        format: "there is no `T[]` array type; write `Array<T>`",
+    },
+    CodeRow {
+        code: "E0023",
+        format: "a trait has no type parameters; use Self for the implementing type",
+    },
+    CodeRow {
+        code: "E0024",
+        format: "a trait has functions only, found %s",
+    },
+    CodeRow {
+        code: "E0025",
+        format: "trait functions have no default implementation; remove the body",
+    },
+    CodeRow {
+        code: "E0026",
+        format: "functions in an implement block cannot be exported",
+    },
+    CodeRow {
+        code: "E0027",
+        format: "an implement block has functions only, found %s",
+    },
+    CodeRow {
+        code: "E0028",
+        format: "arrow function parameters cannot be mutable",
+    },
+    CodeRow {
+        code: "E0029",
+        format: "unexpected end of file inside a block",
+    },
+    CodeRow {
+        code: "E0030",
+        format: "write `for (const item of items)`",
+    },
+    CodeRow {
+        code: "E0030",
+        format: "write `for await (const item of stream)`",
+    },
+    CodeRow {
+        code: "E0031",
+        format: "use `of`; `for ... in` is not part of the language",
+    },
+    CodeRow {
+        code: "E0032",
+        format: "a block must belong to a statement such as if or while",
+    },
+    CodeRow {
+        code: "E0033",
+        format: "use `%s`; there is no strict equality operator",
+    },
+    CodeRow {
+        code: "E0035",
+        format: "a map key that is not a literal is written [key]: value",
+    },
+    CodeRow {
+        code: "E0036",
+        format: "a struct literal has at most one spread, and it comes first",
+    },
+    CodeRow {
+        code: "E0038",
+        format: "there is no %s; use `None` with an `Option` type",
+    },
+    CodeRow {
+        code: "E0039",
+        format: "expected an expression, found %s",
+    },
+    CodeRow {
+        code: "E0040",
+        format: "unterminated ${ in template string",
+    },
+    CodeRow {
+        code: "E0041",
+        format: "in template string: %v",
+    },
+    CodeRow {
+        code: "E0042",
+        format: "expected a number after - in a pattern, found %s",
+    },
+    CodeRow {
+        code: "E0043",
+        format: "only an exported type can be opaque; write `export opaque`",
+    },
+    CodeRow {
+        code: "E0044",
+        format: "expected `type` after `distinct`, found %s",
+    },
+    CodeRow {
+        code: "E0045",
+        format: "expected `struct` or `distinct type` after `opaque`, found %s",
+    },
+    CodeRow {
+        code: "E0046",
+        format: "a generator must be a top-level function; declare `function*` at module level",
+    },
+    CodeRow {
+        code: "E0046",
+        format: "`yield` needs a value: write `yield value`, or `yield* generator`",
+    },
+    CodeRow {
+        code: "E0046",
+        format: "`yield` is a statement, so it cannot be part of an expression",
+    },
+    CodeRow {
+        code: "E0047",
+        format: "`from` needs the name of a parameter, found %s",
+    },
+    CodeRow {
+        code: "E0048",
+        format: "this code is nested too deeply: at most %s levels of nesting; split it into smaller parts",
+    },
+    CodeRow {
+        code: "E0100",
+        format: "unknown module %q (this compiler supports %s)",
+    },
+    CodeRow {
+        code: "E0101",
+        format: "module %q has no export %q",
+    },
+    CodeRow {
+        code: "E0102",
+        format: "function %q is declared twice",
+    },
+    CodeRow {
+        code: "E0103",
+        format: "%q is already declared in this function; shadowing is not allowed",
+    },
+    CodeRow {
+        code: "E0104",
+        format: "type %q is declared twice",
+    },
+    CodeRow {
+        code: "E0105",
+        format: "field %q is declared twice",
+    },
+    CodeRow {
+        code: "E0106",
+        format: "a field default must be a constant",
+    },
+    CodeRow {
+        code: "E0108",
+        format: "generic type %s contains %s, so each instance needs a larger one without end; every instance needs its own C type, so polymorphic recursion is not supported (use the same type arguments, or an enum or Box)",
+    },
+    CodeRow {
+        code: "E0109",
+        format: "type %s contains itself; put the recursive field in an enum, Box or array",
+    },
+    CodeRow {
+        code: "E0110",
+        format: "Box takes one type argument",
+    },
+    CodeRow {
+        code: "E0111",
+        format: "Map takes two type arguments",
+    },
+    CodeRow {
+        code: "E0112",
+        format: "Array takes one type argument",
+    },
+    CodeRow {
+        code: "E0113",
+        format: "there is no `number`; use `int` or `f64`",
+    },
+    CodeRow {
+        code: "E0114",
+        format: "use `bool`",
+    },
+    CodeRow {
+        code: "E0115",
+        format: "%s takes %d type arguments",
+    },
+    CodeRow {
+        code: "E0116",
+        format: "there is no Tuple type; write a tuple type as #[A, B]",
+    },
+    CodeRow {
+        code: "E0117",
+        format: "type %s is not generic",
+    },
+    CodeRow {
+        code: "E0118",
+        format: "unknown type %q",
+    },
+    CodeRow {
+        code: "E0119",
+        format: "expected %s, found %s",
+    },
+    CodeRow {
+        code: "E0120",
+        format: "distinct type %s cannot be defined in terms of itself",
+    },
+    CodeRow {
+        code: "E0190",
+        format: "constant %q is declared twice",
+    },
+    CodeRow {
+        code: "E0191",
+        format: "constant %q is defined in terms of itself",
+    },
+    CodeRow {
+        code: "E0192",
+        format: "constant %q cannot call function %q; a top-level constant holds literals, constructors, structs, arrays, function names and other constants",
+    },
+    CodeRow {
+        code: "E0193",
+        format: "constant %q cannot use %s; a top-level constant holds literals, constructors, structs, arrays, function names and other constants",
+    },
+    CodeRow {
+        code: "E0194",
+        format: "enum %s declares the constructor %q twice",
+    },
+    CodeRow {
+        code: "E0195",
+        format: "generator %s must declare its return type as Generator<T> or Coroutine<In, Out>",
+    },
+    CodeRow {
+        code: "E0195",
+        format: "the effects of generator %s are written on its return type, as in `Generator<T> uses io`",
+    },
+    CodeRow {
+        code: "E0195",
+        format: "Generator takes one type argument",
+    },
+    CodeRow {
+        code: "E0196",
+        format: "generator %s cannot take a mutable parameter %q; a generator is a value that is resumed later",
+    },
+    CodeRow {
+        code: "E0197",
+        format: "Coroutine takes two type arguments",
+    },
+    CodeRow {
+        code: "E0197",
+        format: "%s is not an export you can import by name; write `import * as Co from \"std/coroutine\"` and call Co.resume",
+    },
+    CodeRow {
+        code: "E0200",
+        format: "integer literal %s does not fit in int",
+    },
+    CodeRow {
+        code: "E0201",
+        format: "a template string part must be a string, found %s; convert it, for example with Int.toString",
+    },
+    CodeRow {
+        code: "E0202",
+        format: "a module is not a value",
+    },
+    CodeRow {
+        code: "E0203",
+        format: "unknown name %q",
+    },
+    CodeRow {
+        code: "E0204",
+        format: "struct %s has no field %q",
+    },
+    CodeRow {
+        code: "E0205",
+        format: "this %s may hold any of its variants; check it with `is` or `match` before reading %q",
+    },
+    CodeRow {
+        code: "E0206",
+        format: "%s has no field %q",
+    },
+    CodeRow {
+        code: "E0207",
+        format: "%s has one field, value",
+    },
+    CodeRow {
+        code: "E0208",
+        format: "there is no .length; use Array.length(x) or Str.length(x)",
+    },
+    CodeRow {
+        code: "E0209",
+        format: "%s has no fields",
+    },
+    CodeRow {
+        code: "E0210",
+        format: "only arrays can be indexed, found %s",
+    },
+    CodeRow {
+        code: "E0211",
+        format: "- needs a number, found %s",
+    },
+    CodeRow {
+        code: "E0212",
+        format: "the type of [] is unknown; add a type annotation",
+    },
+    CodeRow {
+        code: "E0213",
+        format: "unsupported expression",
+    },
+    CodeRow {
+        code: "E0214",
+        format: "cannot compare %s with %s",
+    },
+    CodeRow {
+        code: "E0215",
+        format: "cannot order %s and %s",
+    },
+    CodeRow {
+        code: "E0216",
+        format: "strings are joined with a template string, not +",
+    },
+    CodeRow {
+        code: "E0217",
+        format: "%s needs two numbers of the same type, found %s and %s",
+    },
+    CodeRow {
+        code: "E0218",
+        format: "%s needs two integers, found %s and %s",
+    },
+    CodeRow {
+        code: "E0219",
+        format: "unknown operator %s",
+    },
+    CodeRow {
+        code: "E0220",
+        format: "cannot tell type parameter %s of %s here; add a type annotation",
+    },
+    CodeRow {
+        code: "E0220",
+        format: "cannot tell constant parameter %s of %s here; write it, as in %s<3>(...)",
+    },
+    CodeRow {
+        code: "E0220",
+        format: "cannot tell constant parameter %s of %s here; write it, as in %s<3> { ... }",
+    },
+    CodeRow {
+        code: "E0220",
+        format: "cannot tell constant parameter %s of %s here; a function with a constant parameter cannot be a value",
+    },
+    CodeRow {
+        code: "E0221",
+        format: "%q is not a struct",
+    },
+    CodeRow {
+        code: "E0222",
+        format: "the struct type is unknown here; write `TypeName { ... }`",
+    },
+    CodeRow {
+        code: "E0223",
+        format: "field %q is given twice",
+    },
+    CodeRow {
+        code: "E0224",
+        format: "missing field %q of %s",
+    },
+    CodeRow {
+        code: "E0225",
+        format: "this expression has no value",
+    },
+    CodeRow {
+        code: "E0226",
+        format: "only variables, fields and array elements can be assigned",
+    },
+    CodeRow {
+        code: "E0227",
+        format: "%q is constant; declare it with `let` to change it",
+    },
+    CodeRow {
+        code: "E0227",
+        format: "parameter %q is read-only; declare it as `mutable %s` to change the caller's value, or copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0228",
+        format: "this expression does nothing",
+    },
+    CodeRow {
+        code: "E0229",
+        format: "this call returns a Result that is not checked; handle it, or discard it with `const _ = ...`",
+    },
+    CodeRow {
+        code: "E0230",
+        format: "this function must return a %s",
+    },
+    CodeRow {
+        code: "E0231",
+        format: "this function returns nothing",
+    },
+    CodeRow {
+        code: "E0232",
+        format: "for ... of needs a Range, an Array, a Generator, Str.chars, Array.entries, Map.keys or Map.entries, found %s",
+    },
+    CodeRow {
+        code: "E0233",
+        format: "break must be inside a loop",
+    },
+    CodeRow {
+        code: "E0234",
+        format: "continue must be inside a loop",
+    },
+    CodeRow {
+        code: "E0235",
+        format: "cannot read field %q of %s: it is an opaque struct of module %q",
+    },
+    CodeRow {
+        code: "E0236",
+        format: "cannot spread %s: it is an opaque struct of module %q",
+    },
+    CodeRow {
+        code: "E0237",
+        format: "the type arguments make %s, but the expected type is %s",
+    },
+    CodeRow {
+        code: "E0290",
+        format: "constant %q cannot be changed; copy it into a local first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0290",
+        format: "constant %q cannot be changed; copy it into a local first, as in `let %s = %s`",
+    },
+    CodeRow {
+        code: "E0291",
+        format: "%s cannot be used %s; it is valid only directly in a function* body",
+    },
+    CodeRow {
+        code: "E0291",
+        format: "yield* needs a %s, found %s",
+    },
+    CodeRow {
+        code: "E0292",
+        format: "return in a generator takes no value; yield the value, then return",
+    },
+    CodeRow {
+        code: "E0293",
+        format: "the value of yield is available only in a coroutine; declare %s as Coroutine<In, Out>, or write `yield value` without a name",
+    },
+    CodeRow {
+        code: "E0293",
+        format: "yield* is not valid in a coroutine; a delegated generator has no input to receive",
+    },
+    CodeRow {
+        code: "E0293",
+        format: "Co.resume changes the generator; write Co.resume(mutable g) or Co.send(mutable g, input)",
+    },
+    CodeRow {
+        code: "E0293",
+        format: "for ... of cannot iterate a coroutine, which needs an input on each resume; call Co.send(mutable g, input)",
+    },
+    CodeRow {
+        code: "E0294",
+        format: "integer literal %s does not fit in %s",
+    },
+    CodeRow {
+        code: "E0295",
+        format: "%s needs two integers of the same type, found %s and %s; convert one side with %s.from, %s.tryFrom or %s.wrap",
+    },
+    CodeRow {
+        code: "E0295",
+        format: "%s needs two floats of the same type, found %s and %s; convert one side with F32.from or Float.from",
+    },
+    CodeRow {
+        code: "E0296",
+        format: "- cannot negate %s, which is unsigned",
+    },
+    CodeRow {
+        code: "E0297",
+        format: "float literal %s does not fit in f32",
+    },
+    CodeRow {
+        code: "E0301",
+        format: "%s takes %d fields, found %d",
+    },
+    CodeRow {
+        code: "E0302",
+        format: "cannot tell the type of %s here; add a type annotation",
+    },
+    CodeRow {
+        code: "E0303",
+        format: "constructor fields are not mutable",
+    },
+    CodeRow {
+        code: "E0304",
+        format: "enum %s has no constructor %q",
+    },
+    CodeRow {
+        code: "E0305",
+        format: "unknown function %q",
+    },
+    CodeRow {
+        code: "E0306",
+        format: "module %q has no function %q",
+    },
+    CodeRow {
+        code: "E0308",
+        format: "unknown module %q; import it first, for example `import * as %s from \"std/...\"`",
+    },
+    CodeRow {
+        code: "E0309",
+        format: "there are no method calls; call a module function such as Module.%s(value, ...) (value has type %s)",
+    },
+    CodeRow {
+        code: "E0310",
+        format: "too many instances of generic functions; %s may recurse with ever larger types",
+    },
+    CodeRow {
+        code: "E0311",
+        format: "%s takes %d arguments, found %d",
+    },
+    CodeRow {
+        code: "E0312",
+        format: "%s changes its argument; write `mutable` before it",
+    },
+    CodeRow {
+        code: "E0313",
+        format: "%s does not change its arguments; remove `mutable`",
+    },
+    CodeRow {
+        code: "E0314",
+        format: "a mutable argument must be a variable, a field or an element",
+    },
+    CodeRow {
+        code: "E0315",
+        format: "parameter %q is read-only; declare it as `mutable %s` to pass it on as mutable",
+    },
+    CodeRow {
+        code: "E0316",
+        format: "this call passes %d arguments, the function takes %d",
+    },
+    CodeRow {
+        code: "E0316",
+        format: "this call passes %d arguments, the function takes %d to %d",
+    },
+    CodeRow {
+        code: "E0317",
+        format: "parameter %q is mutable; write `mutable` before the argument",
+    },
+    CodeRow {
+        code: "E0318",
+        format: "parameter %q is not mutable; remove `mutable`",
+    },
+    CodeRow {
+        code: "E0319",
+        format: "%q is passed as mutable in this call, so no other argument can use it",
+    },
+    CodeRow {
+        code: "E0320",
+        format: "cannot build %s with a literal: it is an opaque struct of module %q; use that module's functions",
+    },
+    CodeRow {
+        code: "E0321",
+        format: "%s.%s is not available outside module %q: %s is an opaque distinct type",
+    },
+    CodeRow {
+        code: "E0322",
+        format: "%s has no function %q; a distinct type has %s",
+    },
+    CodeRow {
+        code: "E0323",
+        format: "constructor %s needs its enum; write %s.%s",
+    },
+    CodeRow {
+        code: "E0324",
+        format: "constructor %s needs its enum; %s all have it, for example %s.%s",
+    },
+    CodeRow {
+        code: "E0325",
+        format: "expected %s, found %s; the argument does not fit the generic parameter",
+    },
+    CodeRow {
+        code: "E0326",
+        format: "%s is not a generic function, so it takes no type arguments%s",
+    },
+    CodeRow {
+        code: "E0327",
+        format: "%s takes %d type arguments, found %d",
+    },
+    CodeRow {
+        code: "E0328",
+        format: "%s has no parameter %q",
+    },
+    CodeRow {
+        code: "E0328",
+        format: "%s has no parameter %q; did you mean %q?",
+    },
+    CodeRow {
+        code: "E0329",
+        format: "parameter %q is passed twice",
+    },
+    CodeRow {
+        code: "E0330",
+        format: "a positional argument cannot follow a named one; name it, or move it before the named arguments",
+    },
+    CodeRow {
+        code: "E0331",
+        format: "this call passes no argument for parameter %q",
+    },
+    CodeRow {
+        code: "E0332",
+        format: "%s has no parameter names; pass its arguments by position",
+    },
+    CodeRow {
+        code: "E0400",
+        format: "the entry function must be `export function %s(args: Array<string>): int`",
+    },
+    CodeRow {
+        code: "E0401",
+        format: "unknown module %q; package %s has no file src/%s.nra",
+    },
+    CodeRow {
+        code: "E0402",
+        format: "%q is not exported by module %q; add `export` to its declaration",
+    },
+    CodeRow {
+        code: "E0403",
+        format: "unknown module %q in type %s; import it with `import * as %s from \"...\"`",
+    },
+    CodeRow {
+        code: "E0404",
+        format: "%s is not a type",
+    },
+    CodeRow {
+        code: "E0405",
+        format: "expected `]]`",
+    },
+    CodeRow {
+        code: "E0406",
+        format: "expected `]`",
+    },
+    CodeRow {
+        code: "E0407",
+        format: "the table [%s] is written twice",
+    },
+    CodeRow {
+        code: "E0407",
+        format: "the key %s is written twice in [%s]",
+    },
+    CodeRow {
+        code: "E0408",
+        format: "expected `key = value`",
+    },
+    CodeRow {
+        code: "E0409",
+        format: "%s: %v",
+    },
+    CodeRow {
+        code: "E0410",
+        format: "package name must be a string of letters, digits and `_`, starting with a letter",
+    },
+    CodeRow {
+        code: "E0411",
+        format: "package name \"std\" is reserved for the standard library",
+    },
+    CodeRow {
+        code: "E0412",
+        format: "%s must be a string",
+    },
+    CodeRow {
+        code: "E0413",
+        format: "%s must be an array of strings",
+    },
+    CodeRow {
+        code: "E0414",
+        format: "[package] needs a name",
+    },
+    CodeRow {
+        code: "E0415",
+        format: "each [[binary]] needs a name and an entry such as \"cli.run\"",
+    },
+    CodeRow {
+        code: "E0416",
+        format: "two [[binary]] entries are named %q",
+    },
+    CodeRow {
+        code: "E0417",
+        format: "modules %q and %q have the same C name hash; rename one file",
+    },
+    CodeRow {
+        code: "E0418",
+        format: "import cycle: %s",
+    },
+    CodeRow {
+        code: "E0419",
+        format: "no entry function; declare `export function run(args: Array<string>): int`",
+    },
+    CodeRow {
+        code: "E0420",
+        format: "binary %q: no entry function %q; declare `export function %s(args: Array<string>): int` in module %q",
+    },
+    CodeRow {
+        code: "E0421",
+        format: "the import alias %s is also a type name; rename it, for example `import * as %s from %q`",
+    },
+    CodeRow {
+        code: "E0422",
+        format: "two imports use the alias %s; give one of them another alias",
+    },
+    CodeRow {
+        code: "E0423",
+        format: "imported name %q is already declared in this module; rename the import with `as`",
+    },
+    CodeRow {
+        code: "E0424",
+        format: "imported name %q is already imported from another module; rename one with `as`",
+    },
+    CodeRow {
+        code: "E0425",
+        format: "%q is a constructor of %s; import the enum and write %s.%s",
+    },
+    CodeRow {
+        code: "E0430",
+        format: "dependency %s needs a git and a version",
+    },
+    CodeRow {
+        code: "E0431",
+        format: "version %q is not MAJOR.MINOR.PATCH, three numbers without leading zeros",
+    },
+    CodeRow {
+        code: "E0432",
+        format: "dependency %s has an unknown or repeated key %q; it takes git and version",
+    },
+    CodeRow {
+        code: "E0433",
+        format: "a dependency cannot be named %s: it is the standard library or this package",
+    },
+    CodeRow {
+        code: "E0434",
+        format: "two dependencies are named %q",
+    },
+    CodeRow {
+        code: "E0435",
+        format: "dependency %s is not a valid inline table: %s",
+    },
+    CodeRow {
+        code: "E0436",
+        format: "dependency name %q must be letters, digits and `_`, starting with a letter",
+    },
+    CodeRow {
+        code: "E0437",
+        format: "bad line: %s",
+    },
+    CodeRow {
+        code: "E0438",
+        format: "entry %s has the unknown key %s",
+    },
+    CodeRow {
+        code: "E0438",
+        format: "entry %s is missing the key %s",
+    },
+    CodeRow {
+        code: "E0438",
+        format: "entry %s repeats the key %s",
+    },
+    CodeRow {
+        code: "E0438",
+        format: "entry %s has the tag %s, which is not the tag of version %s",
+    },
+    CodeRow {
+        code: "E0439",
+        format: "two entries are named %q on line %s",
+    },
+    CodeRow {
+        code: "E0440",
+        format: "git was not found on PATH",
+    },
+    CodeRow {
+        code: "E0441",
+        format: "cannot read the repository %s: %s",
+    },
+    CodeRow {
+        code: "E0442",
+        format: "the repository %s has no tag %s",
+    },
+    CodeRow {
+        code: "E0443",
+        format: "the cached version %s has tree %s, but %s was expected",
+    },
+    CodeRow {
+        code: "E0444",
+        format: "no cache folder: set NARRA_CACHE or HOME",
+    },
+    CodeRow {
+        code: "E0445",
+        format: "cannot check out %s of %s: %s",
+    },
+    CodeRow {
+        code: "E0450",
+        format: "package %s is required from two repositories, %s and %s, and [overrides] has no entry for it",
+    },
+    CodeRow {
+        code: "E0450",
+        format: "package %s is a member of the workspace and is also required from %s",
+    },
+    CodeRow {
+        code: "E0451",
+        format: "the repository %s has no tag for version %s of %s",
+    },
+    CodeRow {
+        code: "E0452",
+        format: "narra.lock records commit %s and tree %s for %s %s, but the repository has commit %s and tree %s",
+    },
+    CodeRow {
+        code: "E0453",
+        format: "the manifest of %s %s names the package %q",
+    },
+    CodeRow {
+        code: "E0454",
+        format: "[overrides] is allowed in the root manifest of a build only, not in %s",
+    },
+    CodeRow {
+        code: "E0455",
+        format: "[overrides] has an entry for %s, but no package requires it",
+    },
+    CodeRow {
+        code: "E0456",
+        format: "the override for %s names version %s, which has no tag in %s",
+    },
+    CodeRow {
+        code: "E0457",
+        format: "%s has no narra.toml",
+    },
+    CodeRow {
+        code: "E0458",
+        format: "cannot read or write %s: %s",
+    },
+    CodeRow {
+        code: "E0459",
+        format: "%s has C sources, so a build can have one version of it, but %s requires %s and %s requires %s, on lines %s and %s",
+    },
+    CodeRow {
+        code: "E0460",
+        format: "%s %s is not in the cache; run narrac build to fetch it",
+    },
+    CodeRow {
+        code: "E0461",
+        format: "narra.lock has no entry for %s %s from %s; run narrac build to update it",
+    },
+    CodeRow {
+        code: "E0462",
+        format: "the dependency %s has no .nra files in src/",
+    },
+    CodeRow {
+        code: "E0463",
+        format: "package %s imports %s, but its narra.toml has no [dependencies] entry for it",
+    },
+    CodeRow {
+        code: "E0464",
+        format: "the import path %q names a compatibility line; write %q, and narra.toml picks the line",
+    },
+    CodeRow {
+        code: "E0470",
+        format: "export key %s must be the package name %s or start with %s",
+    },
+    CodeRow {
+        code: "E0471",
+        format: "export %s names %s, which is not a module file; write a path such as \"src/index.nra\"",
+    },
+    CodeRow {
+        code: "E0471",
+        format: "export %s must be a string, the module file such as \"src/index.nra\"",
+    },
+    CodeRow {
+        code: "E0471",
+        format: "export %s names %s, but the package has no such file",
+    },
+    CodeRow {
+        code: "E0472",
+        format: "two exports are named %q",
+    },
+    CodeRow {
+        code: "E0473",
+        format: "%s does not expose %s; it exposes %s",
+    },
+    CodeRow {
+        code: "E0474",
+        format: "%s is internal to the standard library",
+    },
+    CodeRow {
+        code: "E0475",
+        format: "the source %s is a link to a file outside the package",
+    },
+    CodeRow {
+        code: "E0475",
+        format: "the source %s cannot be resolved to a real path",
+    },
+    CodeRow {
+        code: "E0480",
+        format: "[workspace] members must be an array of strings",
+    },
+    CodeRow {
+        code: "E0480",
+        format: "[workspace] has the unknown key %s; it takes members",
+    },
+    CodeRow {
+        code: "E0480",
+        format: "[workspace] needs members",
+    },
+    CodeRow {
+        code: "E0480",
+        format: "the member entry %q must be a relative path, with `*` only as a whole segment and no `..`",
+    },
+    CodeRow {
+        code: "E0481",
+        format: "the member %s has no narra.toml",
+    },
+    CodeRow {
+        code: "E0481",
+        format: "the member %s has its own [workspace]",
+    },
+    CodeRow {
+        code: "E0482",
+        format: "two members are named %q: %s and %s",
+    },
+    CodeRow {
+        code: "E0483",
+        format: "dependency %s takes no other key beside workspace",
+    },
+    CodeRow {
+        code: "E0483",
+        format: "dependency %s: workspace must be true",
+    },
+    CodeRow {
+        code: "E0483",
+        format: "override %s takes git and version, not workspace",
+    },
+    CodeRow {
+        code: "E0484",
+        format: "%s depends on %s with workspace = true, but the workspace has no member named %s",
+    },
+    CodeRow {
+        code: "E0484",
+        format: "%s depends on %s with workspace = true, but it is not a member of a workspace",
+    },
+    CodeRow {
+        code: "E0485",
+        format: "%s is inside the member %s; the workspace keeps one lock at %s",
+    },
+    CodeRow {
+        code: "E0486",
+        format: "the checkout of %s %s has no package named %s",
+    },
+    CodeRow {
+        code: "E0487",
+        format: "%s needs its sibling %s, which has no version",
+    },
+    CodeRow {
+        code: "E0487",
+        format: "%s needs %s %s, but the repository %s has no tag for it",
+    },
+    CodeRow {
+        code: "E0488",
+        format: "the members %s and %s both have a binary named %s; binary names must be unique in a workspace",
+    },
+    CodeRow {
+        code: "E0489",
+        format: "%s needs the directory of a workspace member; %s is not one",
+    },
+    CodeRow {
+        code: "E0489",
+        format: "%s needs the directory of a workspace member; %s is the workspace root, which covers every member",
+    },
+    CodeRow {
+        code: "E0490",
+        format: "the member %s depends on itself through workspace = true dependencies",
+    },
+    CodeRow {
+        code: "E0500",
+        format: "%q is declared twice",
+    },
+    CodeRow {
+        code: "E0501",
+        format: "%s is listed twice in `implements`",
+    },
+    CodeRow {
+        code: "E0503",
+        format: "%s cannot be derived; only Equatable, Hashable, Ordered, Show and Shape can. List it in `implements` and write `implement %s for %s`",
+    },
+    CodeRow {
+        code: "E0504",
+        format: "%s is listed twice in `derives`",
+    },
+    CodeRow {
+        code: "E0505",
+        format: "unknown trait %q",
+    },
+    CodeRow {
+        code: "E0506",
+        format: "%s is listed twice in the constraint of %s",
+    },
+    CodeRow {
+        code: "E0507",
+        format: "%s implements %s but has no `implement %s for %s` block",
+    },
+    // A trait that can be derived (a std trait or Shape) also names `derives`
+    CodeRow {
+        code: "E0507",
+        format: "%s implements %s but has no `implement %s for %s` block or `derives %s`",
+    },
+    CodeRow {
+        code: "E0508",
+        format: "%s both derives and implements %s; keep one",
+    },
+    CodeRow {
+        code: "E0509",
+        format: "cannot derive %s for %s: field %q has type %s, which does not implement %s",
+    },
+    CodeRow {
+        code: "E0510",
+        format: "trait functions cannot have type parameters in this compiler yet",
+    },
+    CodeRow {
+        code: "E0511",
+        format: "%s declares function %q twice",
+    },
+    CodeRow {
+        code: "E0512",
+        format: "%s.%s must use Self in a parameter or its result, so a call can tell which implementation to run",
+    },
+    CodeRow {
+        code: "E0513",
+        format: "cannot implement %s for %s: the type is declared in another module; wrap it in a struct",
+    },
+    CodeRow {
+        code: "E0515",
+        format: "%s does not list %s in `implements`; add `implements %s` to its declaration",
+    },
+    CodeRow {
+        code: "E0516",
+        format: "%s is implemented twice for %s",
+    },
+    CodeRow {
+        code: "E0517",
+        format: "functions in an implement block cannot have type parameters in this compiler yet",
+    },
+    CodeRow {
+        code: "E0518",
+        format: "trait %s has no function %q",
+    },
+    CodeRow {
+        code: "E0519",
+        format: "function %q is implemented twice",
+    },
+    CodeRow {
+        code: "E0520",
+        format: "%s.%s for %s must be `%s`",
+    },
+    CodeRow {
+        code: "E0521",
+        format: "implement %s for %s is missing function %s",
+    },
+    CodeRow {
+        code: "E0522",
+        format: "cannot tell which type's %s.%s to call here; add a type annotation",
+    },
+    CodeRow {
+        code: "E0523",
+        format: "%s.%s needs %s to implement %s; declare it as <%s: %s>",
+    },
+    CodeRow {
+        code: "E0524",
+        format: "%s does not implement %s",
+    },
+    CodeRow {
+        code: "E0525",
+        format: "%s does not implement %s, which %s needs for type parameter %s",
+    },
+    CodeRow {
+        code: "E0526",
+        format: "cannot use == on %s: it contains a function",
+    },
+    CodeRow {
+        code: "E0527",
+        format: "== on %s needs Equatable; declare the type parameter as <T: Equatable>",
+    },
+    CodeRow {
+        code: "E0528",
+        format: "%s does not implement Equatable",
+    },
+    CodeRow {
+        code: "E0529",
+        format: "%s.%s has Self only in its result; name the type, as in %s.%s<Type>(...)",
+    },
+    CodeRow {
+        code: "E0530",
+        format: "%s does not implement Shape: %s",
+    },
+    CodeRow {
+        code: "E0531",
+        format: "cannot derive Shape for %s: field %q has type %s, which does not implement Shape: %s",
+    },
+    CodeRow {
+        code: "E0532",
+        format: "%s derives Shape, so %s.%s cannot have a field named \"type\": the encoding writes the constructor name there",
+    },
+    CodeRow {
+        code: "E0533",
+        format: "%s is an opaque struct that derives Shape; its Shape is usable only in its own module",
+    },
+    CodeRow {
+        code: "E0600",
+        format: "only a parameter with a function type can be escaping",
+    },
+    CodeRow {
+        code: "E0601",
+        format: "parameter %q cannot escape: it can only be called or passed to a function parameter that is not escaping; declare it as `escaping %s` to store, return or capture it",
+    },
+    CodeRow {
+        code: "E0602",
+        format: "a closure cannot capture parameter %q because it is not escaping; declare it as `escaping %s`",
+    },
+    CodeRow {
+        code: "E0605",
+        format: "function %s has a mutable parameter, so it cannot be used as a value",
+    },
+    CodeRow {
+        code: "E0606",
+        format: "%q is a %s, not a function",
+    },
+    CodeRow {
+        code: "E0606",
+        format: "%q is a %s, not a function; if `<` is a comparison, wrap it in parentheses, as in `(%s < %s)`",
+    },
+    CodeRow {
+        code: "E0607",
+        format: "this expression cannot be called",
+    },
+    CodeRow {
+        code: "E0608",
+        format: "a function value takes no mutable arguments; remove `mutable`",
+    },
+    CodeRow {
+        code: "E0609",
+        format: "%q is passed as mutable inside this call, so it cannot also hold the function being called",
+    },
+    CodeRow {
+        code: "E0610",
+        format: "this arrow function takes %d parameters, but the expected function takes %d",
+    },
+    CodeRow {
+        code: "E0611",
+        format: "cannot tell the type of parameter %q; write it as `%s: Type`",
+    },
+    CodeRow {
+        code: "E0612",
+        format: "a closure cannot capture %q because it is declared with let, unless it is passed straight to a function parameter that is not escaping; to share state that changes with an escaping closure, keep it in a Cell from std/cell",
+    },
+    CodeRow {
+        code: "E0613",
+        format: "a closure cannot capture mutable parameter %q unless it is passed straight to a function parameter that is not escaping; copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0613",
+        format: "a closure cannot capture loop element %q, which is changed in place, unless it is passed straight to a function parameter that is not escaping; copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0614",
+        format: "%q is assigned by a closure passed to this call, so no other argument can use it",
+    },
+    CodeRow {
+        code: "E0615",
+        format: "parameter %q of generator %s has a function type, so it must be `escaping`: the generator outlives the call",
+    },
+    CodeRow {
+        code: "E0700",
+        format: "%s is not a constructor of %s; a name that binds starts with a lowercase letter",
+    },
+    CodeRow {
+        code: "E0701",
+        format: "%q is bound twice in this pattern",
+    },
+    CodeRow {
+        code: "E0702",
+        format: "constructor pattern %s needs an enum value, found %s",
+    },
+    CodeRow {
+        code: "E0703",
+        format: "%s.%s does not match a value of type %s",
+    },
+    CodeRow {
+        code: "E0704",
+        format: "%s has %d fields, the pattern lists %d",
+    },
+    CodeRow {
+        code: "E0705",
+        format: "a struct pattern needs a struct value, found %s",
+    },
+    CodeRow {
+        code: "E0706",
+        format: "field %q is listed twice",
+    },
+    CodeRow {
+        code: "E0707",
+        format: "a tuple pattern needs a tuple value, found %s",
+    },
+    CodeRow {
+        code: "E0708",
+        format: "%s has %d elements, the pattern lists %d",
+    },
+    CodeRow {
+        code: "E0709",
+        format: "a literal pattern needs an int, f64, bool, char or string value, found %s",
+    },
+    CodeRow {
+        code: "E0710",
+        format: "an `is` pattern can only bind names when it is the whole condition of an if or a conditional expression",
+    },
+    CodeRow {
+        code: "E0711",
+        format: "match needs a value, found void",
+    },
+    CodeRow {
+        code: "E0713",
+        format: "match does not cover every %s value; add a `_` arm",
+    },
+    CodeRow {
+        code: "E0714",
+        format: "match does not cover %s; add the cases or a `_` arm",
+    },
+    CodeRow {
+        code: "E0715",
+        format: "this pattern does not match every %s; use match or `is` to test a value",
+    },
+    CodeRow {
+        code: "E0716",
+        format: "a spread needs a struct value, found %s",
+    },
+    CodeRow {
+        code: "E0717",
+        format: "cannot spread %s into a %s literal; the spread must have the literal's type",
+    },
+    CodeRow {
+        code: "E0718",
+        format: "a tuple type needs at least two element types, found %d",
+    },
+    CodeRow {
+        code: "E0719",
+        format: "a tuple needs at least two elements, found %d",
+    },
+    CodeRow {
+        code: "E0720",
+        format: "cannot match the fields of %s: it is an opaque struct of module %q",
+    },
+    CodeRow {
+        code: "E0722",
+        format: "`...` must be the last element of an array pattern, and appear once",
+    },
+    CodeRow {
+        code: "E0723",
+        format: "%s holds %s elements, but this pattern matches %s",
+    },
+    CodeRow {
+        code: "E0723",
+        format: "the length of %s is a constant parameter, so only `[..._]` matches every value; use match or `is` to test the length",
+    },
+    CodeRow {
+        code: "E0724",
+        format: "the rest of a %s pattern cannot have a name, since its length would be N minus the elements before it; write `..._` and index the array",
+    },
+    CodeRow {
+        code: "E0726",
+        format: "an array pattern needs an Array or FixedArray value, found %s",
+    },
+    CodeRow {
+        code: "E0727",
+        format: "this match has too many arms and columns to check; split it into smaller matches",
+    },
+    CodeRow {
+        code: "E0800",
+        format: "Function `%s` uses `%s`%s but its signature does not declare it; write `uses %s`",
+    },
+    CodeRow {
+        code: "E0800",
+        format: "the implementation of `%s` declares `uses %s`, but the trait function does not; an implementation may use only the effects its trait function declares",
+    },
+    CodeRow {
+        code: "E0800",
+        format: "the implementation of `%s` uses `%s`%s, but the trait function does not declare it; an implementation may use only the effects its trait function declares",
+    },
+    CodeRow {
+        code: "E0801",
+        format: "unknown effect `%s`; the effects are alloc, io and unsafe, or an effect variable declared as `<effect %s>`",
+    },
+    CodeRow {
+        code: "E0802",
+        format: "effect variable `%s` in the `uses` list of `%s` must appear in the function or generator type of a parameter",
+    },
+    CodeRow {
+        code: "E0803",
+        format: "the argument for `%s` of `%s` uses `%s`, but its function type does not declare it; write `uses %s` in the type, or `uses E` with `<effect E>` on `%s`",
+    },
+    CodeRow {
+        code: "E0900",
+        format: "%s cannot be a map key: %s",
+    },
+    CodeRow {
+        code: "E0901",
+        format: "the type of Map {} is unknown; add a type annotation",
+    },
+    CodeRow {
+        code: "E0902",
+        format: "%s needs a map, found %s",
+    },
+    CodeRow {
+        code: "E0903",
+        format: "Map.remove changes the map; write Map.remove(mutable m, key)",
+    },
+    CodeRow {
+        code: "E0904",
+        format: "%s needs an array, found %s",
+    },
+    CodeRow {
+        code: "E0905",
+        format: "Array.push changes the array; write Array.push(mutable items, value)",
+    },
+    CodeRow {
+        code: "E0906",
+        format: "%s needs an array, found %s",
+    },
+    CodeRow {
+        code: "E0907",
+        format: "%s can only be called inside a `test` block",
+    },
+    CodeRow {
+        code: "E0908",
+        format: "%s.%s needs an import; add `import * as %s from %q`",
+    },
+    CodeRow {
+        code: "E0910",
+        format: "%s needs a Result<T, E>, found %s",
+    },
+    CodeRow {
+        code: "E0911",
+        format: "%s needs a function as argument %d, found %s",
+    },
+    CodeRow {
+        code: "E0912",
+        format: "%s needs a function that returns %s, found one that returns %s",
+    },
+    CodeRow {
+        code: "E0913",
+        format: "%s needs a function that returns a value",
+    },
+    CodeRow {
+        code: "E0914",
+        format: "%s.%s names a type; this module imports %q as %s",
+    },
+    CodeRow {
+        code: "E0915",
+        format: "mutable parameter %q cannot be returned or stored; copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0915",
+        format: "loop element %q is changed in place, so it cannot be returned or stored; copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0916",
+        format: "no enclosing loop is labeled %q",
+    },
+    CodeRow {
+        code: "E0917",
+        format: "label %q is already used by an enclosing loop",
+    },
+    CodeRow {
+        code: "E0918",
+        format: "label %q must be on a for or while loop",
+    },
+    CodeRow {
+        code: "E0920",
+        format: "%s can only be the source of a for ... of loop; use the array itself",
+    },
+    CodeRow {
+        code: "E0921",
+        format: "%q is never read; remove it, or name it %q to mark it as unused on purpose",
+    },
+    CodeRow {
+        code: "E0922",
+        format: "parameter %q is never read; remove it, or name it %q to mark it as unused on purpose",
+    },
+    CodeRow {
+        code: "E0923",
+        format: "there is no `class`; use a `struct` and functions in a module",
+    },
+    CodeRow {
+        code: "E0924",
+        format: "there is no `interface`; use a `struct` for data or a `trait` for behavior",
+    },
+    CodeRow {
+        code: "E0925",
+        format: "there is no `new`; write a struct literal such as `Name { field: value }`, or call a function",
+    },
+    CodeRow {
+        code: "E0926",
+        format: "there is no `try` or `catch`; return a `Result` and check it with `is Err` or `match`",
+    },
+    CodeRow {
+        code: "E0927",
+        format: "there is no `throw`; return `Err(value)`, or call `panic` for a bug",
+    },
+    CodeRow {
+        code: "E0928",
+        format: "there is no `this`; pass the value as a parameter",
+    },
+    CodeRow {
+        code: "E0929",
+        format: "%q is passed as mutable in one call, so the rest of the expression cannot use it",
+    },
+    CodeRow {
+        code: "E0930",
+        format: "a function inside a function is not supported; declare it at module level as a private function and pass the enclosing values as arguments",
+    },
+    CodeRow {
+        code: "E0931",
+        format: "a block expression must end every path with `return value`",
+    },
+    CodeRow {
+        code: "E0932",
+        format: "%s cannot leave a block expression; it can only leave a loop inside the block",
+    },
+    CodeRow {
+        code: "E0933",
+        format: "a block expression needs `return value`; Narra has no object literals, so write a struct literal such as `Point { x: 1 }`",
+    },
+    CodeRow {
+        code: "E0934",
+        format: "a conditional expression needs `:` and a second value, as in `cond ? a : b`",
+    },
+    CodeRow {
+        code: "E0934",
+        format: "a conditional expression that spans lines must be wrapped in parentheses, as in `(cond ? a : b)`",
+    },
+    CodeRow {
+        code: "E0934",
+        format: "both branches of a conditional expression must have a value",
+    },
+    CodeRow {
+        code: "E0934",
+        format: "the value of a conditional expression must be used; write an `if` statement instead",
+    },
+    CodeRow {
+        code: "E0940",
+        format: "%s cannot take %s without loss; use %s.tryFrom or %s.wrap",
+    },
+    CodeRow {
+        code: "E0941",
+        format: "%s takes an integer, found %s",
+    },
+    CodeRow {
+        code: "E0941",
+        format: "%s takes %s or an integer, found %s",
+    },
+    CodeRow {
+        code: "E0946",
+        format: "%q is imported but never used; remove it, or import it as %q to mark it as unused on purpose",
+    },
+    CodeRow {
+        code: "E0947",
+        format: "private function %q is never used; remove it, or name it %q to mark it as unused on purpose",
+    },
+    CodeRow {
+        code: "E0948",
+        format: "a mutable parameter needs a type whose contents change in place (a struct, Array, Map, Box, StringBuilder or Generator), found %s; return the new value instead",
+    },
+    CodeRow {
+        code: "E0949",
+        format: "mutable parameter %q cannot be assigned whole; `mutable` reaches its fields and elements, so return the new value instead",
+    },
+    CodeRow {
+        code: "E0950",
+        format: "%q is a copy of an element of %s, so changing it would not change %s; write `for (mutable %s of %s)`, or copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0950",
+        format: "%q is a copy of an element of %s, so changing it would not change %s; write through the source, `%s[index]%s`, or copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0950",
+        format: "%q is a copy of an element, so it cannot be changed; copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0950",
+        format: "%q is bound by a pattern to a copy of part of the value, so it cannot be changed; copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0950",
+        format: "%q is destructured from a copy of the value, so it cannot be changed; copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0951",
+        format: "a closure cannot change captured %q unless it is passed straight to a function parameter that is not escaping; copy it first with `copy(%s)`",
+    },
+    CodeRow {
+        code: "E0952",
+        format: "%s.%s takes `mutable Self`, so %s can only be implemented for a type whose contents change in place (a struct, Array, Map, Box, StringBuilder or Generator), not %s",
+    },
+    CodeRow {
+        code: "E0954",
+        format: "`#[%s, mutable %s]` needs `Arrays.entries(items)` as the source; without the index, write `for (mutable %s of items)`",
+    },
+    CodeRow {
+        code: "E0954",
+        format: "Arrays.entries gives #[index, item] tuples; write `for (const #[index, mutable %s] of Arrays.entries(items))`",
+    },
+    CodeRow {
+        code: "E0954",
+        format: "`for (mutable ...)` changes the elements of an Array in place, found %s",
+    },
+    CodeRow {
+        code: "E0954",
+        format: "the source of `for (mutable ...)` must be a variable, a field or an element, so the loop can change it in place; store the array in a local first",
+    },
+    CodeRow {
+        code: "E0955",
+        format: "the elements of %s are %s, which have no contents to change in place; loop over the indexes and assign `%s[i] = ...`",
+    },
+    CodeRow {
+        code: "E0956",
+        format: "%q cannot be used inside the loop that changes %s in place; reach its elements through %s, or write an index loop",
+    },
+    CodeRow {
+        code: "E0957",
+        format: "`for (mutable ...)` is not supported in a function* body yet; change the elements through an index, as in `items[index].field = value`",
+    },
+    CodeRow {
+        code: "E0958",
+        format: "loop element %q cannot be assigned whole; `mutable` reaches its fields and elements, so assign those, or write an index loop to replace the element",
+    },
+    CodeRow {
+        code: "E0959",
+        format: "the condition of a for loop must be a bool, found %s",
+    },
+    CodeRow {
+        code: "E0960",
+        format: "the first part of a for loop must be `let`, because the step changes it",
+    },
+    CodeRow {
+        code: "E0961",
+        format: "the last part of a for loop must be an assignment or a call",
+    },
+    CodeRow {
+        code: "E0962",
+        format: "%s needs a value of the same type as its target, found %s and %s",
+    },
+    CodeRow {
+        code: "E0962",
+        format: "%s cannot be applied to %s",
+    },
+    CodeRow {
+        code: "E0963",
+        format: "%s needs an integer variable, found %s; write `x += 1.0` for a float",
+    },
+    CodeRow {
+        code: "E0964",
+        format: "compound assignments and `++` are statements; they have no value, and `++x` is written `x++`",
+    },
+    CodeRow {
+        code: "E0964",
+        format: "there is no prefix `%s`; write `x%s` as a statement",
+    },
+    CodeRow {
+        code: "E0965",
+        format: "cannot use == on %s: a Cell is shared by identity; compare the values with Cells.get",
+    },
+    CodeRow {
+        code: "E0967",
+        format: "%q is bound in one alternative but not in the other; every alternative binds the same names",
+    },
+    CodeRow {
+        code: "E0968",
+        format: "%q has type %s here and %s in the first alternative; every alternative binds the same types",
+    },
+    CodeRow {
+        code: "E0969",
+        format: "this function must return %s on every path, but %s",
+    },
+    CodeRow {
+        code: "E0970",
+        format: "this arrow function must return %s on every path, but %s",
+    },
+    CodeRow {
+        code: "E0971",
+        format: "%s would be a second name for the %s in %s; use %s, or copy(%s) for %s of its own",
+    },
+    CodeRow {
+        code: "E0972",
+        format: "type alias %s refers to itself; a recursive type needs an enum",
+    },
+    CodeRow {
+        code: "E0973",
+        format: "type alias %s takes %s type arguments, found %s",
+    },
+    CodeRow {
+        code: "E0974",
+        format: "this alternative is unreachable: the arms and alternatives before it already match every value it matches",
+    },
+    CodeRow {
+        code: "E0974",
+        format: "an `is` test takes one pattern, not alternatives; use `match` to list alternatives",
+    },
+    CodeRow {
+        code: "E0974",
+        format: "a destructuring takes one pattern, not alternatives; use `match` to list alternatives",
+    },
+    CodeRow {
+        code: "E0975",
+        format: "copy takes one argument, found %s",
+    },
+    CodeRow {
+        code: "E0975",
+        format: "copy does not change its argument; remove `mutable`",
+    },
+    CodeRow {
+        code: "E0975",
+        format: "copy of %s copies nothing: a value of this type is never changed in place; remove the call",
+    },
+    CodeRow {
+        code: "E0976",
+        format: "the result shares parameter %q; write `from %s` after the result type",
+    },
+    CodeRow {
+        code: "E0976",
+        format: "the result shares parameter %q, but the from marker names %q; return a copy with copy(...)",
+    },
+    CodeRow {
+        code: "E0976",
+        format: "the arrow function returns a value that shares captured %q; a from marker can name only a parameter, so return a copy with copy(...)",
+    },
+    CodeRow {
+        code: "E0976",
+        format: "the async block returns a value that shares captured %q; return a copy with copy(...)",
+    },
+    CodeRow {
+        code: "E0976",
+        format: "the arrow function returns a value that shares its parameter %q, which its function type does not allow; return a copy with copy(...)",
+    },
+    CodeRow {
+        code: "E0976",
+        format: "the arrow function returns a value that shares its parameter %q; write the result type with `from %s`, or return a copy with copy(...)",
+    },
+    CodeRow {
+        code: "E0976",
+        format: "from names %s, which is not a parameter of %s",
+    },
+    CodeRow {
+        code: "E0976",
+        format: "from names %s, which is not a parameter of this function type; name the parameter, as in `(%s: T) => R from %s`",
+    },
+    CodeRow {
+        code: "E0976",
+        format: "from names %s, which is not a parameter of this arrow function; a from marker can name only a parameter",
+    },
+    CodeRow {
+        code: "E0977",
+        format: "this function's result shares its parameter %s, but the expected type %s has no matching from; add `from` naming that parameter to the expected type",
+    },
+    CodeRow {
+        code: "E0978",
+        format: "%s may change %s, which %s still uses at line %s%s",
+    },
+    CodeRow {
+        code: "E0978",
+        format: "%s may change %s, which %s still holds for the caller%s",
+    },
+    CodeRow {
+        code: "E0978",
+        format: "%s may change %s, which captured %s still holds%s",
+    },
+    CodeRow {
+        code: "E0978",
+        format: "%s may change %s, which the cell %s still holds%s",
+    },
+    CodeRow {
+        code: "E0978",
+        format: "%s may change %s, which constant %s still holds%s",
+    },
+    CodeRow {
+        code: "E0978",
+        format: "%s may change %s, which the loop over %s still holds; change it after the loop, or loop over a copy(...)",
+    },
+    CodeRow {
+        code: "E0979",
+        format: "the divisor must be a non-zero constant or a name checked against zero first; %s",
+    },
+    CodeRow {
+        code: "E0980",
+        format: "the shift count must be a constant from 0 to %s or a name checked against both ends first; %s",
+    },
+    CodeRow {
+        code: "E0981",
+        format: "typeof %s refers to its own declaration; write the type out",
+    },
+    CodeRow {
+        code: "E0981",
+        format: "typeof %s is part of the cycle %s; write one of the types out",
+    },
+    CodeRow {
+        code: "E0982",
+        format: "typeof needs a value, but %q is a type; write the type itself, or the name of a const, let, parameter or function",
+    },
+    CodeRow {
+        code: "E0982",
+        format: "typeof needs a value, but %q is a module; name a const, let, parameter or function",
+    },
+    CodeRow {
+        code: "E0982",
+        format: "typeof %s has no function type to write: a generic function, one with effect variables and one with a mutable parameter cannot be used as a value",
+    },
+    CodeRow {
+        code: "E0982",
+        format: "typeof %s has no function type to write: a function with requires cannot be used as a value",
+    },
+    CodeRow {
+        code: "E0983",
+        format: "this arm is unreachable: the arms before it already match every value it matches",
+    },
+    CodeRow {
+        code: "E0984",
+        format: "requires is not allowed on a function of an implement block; a call through the trait cannot prove it",
+    },
+    CodeRow {
+        code: "E0984",
+        format: "requires compares integer parameters with integer constants or with each other, joined by && and ||; %s",
+    },
+    CodeRow {
+        code: "E0984",
+        format: "requires needs a function body; a trait function has none, so state it on the implementations",
+    },
+    CodeRow {
+        code: "E0985",
+        format: "this argument is not proven to meet `requires %s` of %s; pass a constant, or a name checked first with an `if`",
+    },
+    CodeRow {
+        code: "E0985",
+        format: "%s does not satisfy `requires %s` of %s",
+    },
+    CodeRow {
+        code: "E0985",
+        format: "%s do not satisfy `requires %s` of %s",
+    },
+    CodeRow {
+        code: "E0986",
+        format: "function %s has a requires condition, so it cannot be used as a value; call it directly",
+    },
+    CodeRow {
+        code: "E0987",
+        format: "the comparison pattern `%s` needs an integer value, found %s",
+    },
+    CodeRow {
+        code: "E0987",
+        format: "ensures describes the result, and this function returns nothing",
+    },
+    CodeRow {
+        code: "E0987",
+        format: "an ensures pattern binds no names, found %s; write `_` for any value",
+    },
+    CodeRow {
+        code: "E0987",
+        format: "the bound of `%s` does not fit the type %s",
+    },
+    CodeRow {
+        code: "E0987",
+        format: "the literal %s cannot be proven for type %s; the prover keeps integers as int and cannot prove 2^63 - 1, -(2^63 - 1) or a u64 from 2^63 up",
+    },
+    CodeRow {
+        code: "E0987",
+        format: "ensures needs a function body; a trait function has none, so state it on the implementations",
+    },
+    CodeRow {
+        code: "E0987",
+        format: "the bound of `%s` must be an integer constant: a literal or a top-level const",
+    },
+    CodeRow {
+        code: "E0987",
+        format: "an ensures pattern cannot be an array pattern; the prover keeps no facts about array lengths",
+    },
+    CodeRow {
+        code: "E0988",
+        format: "this value is not proven to match `ensures %s`; write a constant, a constructor, or a name checked first with an `if`",
+    },
+    CodeRow {
+        code: "E0988",
+        format: "the values of yield* are not proven to match `ensures %s`; yield each value after a check",
+    },
+    CodeRow {
+        code: "E0989",
+        format: "std/build has no target for this host (%s); the supported targets are %s",
+    },
+    CodeRow {
+        code: "E0989",
+        format: "could not determine the host: %s",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "`@%s` is written once, before a function declaration",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "unknown attribute @%s; the known attributes are %s",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "`@%s` is not allowed in an implement block; only @trusted is",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "@%s %s takes a variant such as Os.Windows",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "@target needs os, arch or both, such as @target(os = Os.Windows)",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "@target takes os and arch, not %s",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "@target names %s twice",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "@%s takes one string, as in @%s(\"name\"), found %s",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "%s of std/build has no variant %s",
+    },
+    CodeRow {
+        code: "E0990",
+        format: "@target takes %s from std/build here, not %s",
+    },
+    CodeRow {
+        code: "E0991",
+        format: "%s exists only on @target(%s), but this use is compiled for %s; use it inside an if on Build.os or Build.arch that keeps it only on that target",
+    },
+    CodeRow {
+        code: "E0991",
+        format: "%s is not available on Wasi, but this use is compiled for %s; use it inside an if on Build.os that drops Os.Wasi",
+    },
+    CodeRow {
+        code: "E0992",
+        format: "a constant type parameter must have type int, found %s",
+    },
+    CodeRow {
+        code: "E0992",
+        format: "constant type parameters are allowed only on functions and structs",
+    },
+    CodeRow {
+        code: "E0992",
+        format: "a type argument cannot compute with `%s`; write an integer literal or a constant parameter",
+    },
+    CodeRow {
+        code: "E0993",
+        format: "%s is a constant, not a type; only a constant type parameter takes it",
+    },
+    CodeRow {
+        code: "E0993",
+        format: "%s is a constant type parameter, not a type",
+    },
+    CodeRow {
+        code: "E0993",
+        format: "the constant %s for %s does not fit an int",
+    },
+    CodeRow {
+        code: "E0993",
+        format: "constant parameter %s takes an integer literal or a constant parameter, found %s",
+    },
+    CodeRow {
+        code: "E0994",
+        format: "index %s is out of range for %s, whose indexes are %s%s",
+    },
+    CodeRow {
+        code: "E0994",
+        format: "the index of %s must be proven to be %s; %s%s",
+    },
+    CodeRow {
+        code: "E0995",
+        format: "the length of a FixedArray cannot be negative, found %s",
+    },
+    CodeRow {
+        code: "E0995",
+        format: "the length %s of a FixedArray does not fit an int",
+    },
+    CodeRow {
+        code: "E0995",
+        format: "the length of a FixedArray is an integer literal or a constant parameter, found %s",
+    },
+    CodeRow {
+        code: "E0995",
+        format: "FixedArray takes an element type and a length, as in FixedArray<int, 4>",
+    },
+    CodeRow {
+        code: "E0995",
+        format: "a literal cannot build %s: its length is a constant parameter, which the generic declaration does not know",
+    },
+    CodeRow {
+        code: "E0995",
+        format: "%s needs %s elements, found %s",
+    },
+    CodeRow {
+        code: "E0995",
+        format: "%s takes more than %s bytes, the limit for a FixedArray; use an Array",
+    },
+    CodeRow {
+        code: "E0996",
+        format: "%s is unsafe; call it inside an `unsafe { }` block",
+    },
+    CodeRow {
+        code: "E0996",
+        format: "%s runs unsafe code; iterate it inside an `unsafe { }` block",
+    },
+    CodeRow {
+        code: "E0997",
+        format: "@trusted on %s, which has no `unsafe` block; remove @trusted",
+    },
+    CodeRow {
+        code: "E0997",
+        format: "%s is @trusted, so it does not have the unsafe effect; remove `uses unsafe`",
+    },
+    CodeRow {
+        code: "E0998",
+        format: "Ptr takes one type argument",
+    },
+    CodeRow {
+        code: "E0998",
+        format: "Ptr<%s> is not allowed: %s; a pointer may point at numbers, bool, char, Ptr and structs of those",
+    },
+    CodeRow {
+        code: "E0998",
+        format: "%s takes a Ptr, found %s",
+    },
+    CodeRow {
+        code: "E0998",
+        format: "%s takes its element type from where the result goes, as in `%s`",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "@extern is written on a function inside an `extern { } from` block",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "an extern block ends with `from \"library\"`, found %s",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "%q is not a library name; write the name cc takes after -l, such as \"m\"",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "an extern block declares at least one C function",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "@%s is not written on a function of an extern block; only @extern is",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "an extern block holds only function signatures, found %s",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "%s in an extern block cannot be generic or a generator",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "%s in an extern block has the unsafe effect already; remove `uses`",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "%s in an extern block has no body; the C library provides it",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "unknown key %s in [link]; [link] takes search",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "%q is not a C file; a path in `from` ends with .c",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "unknown key %s in [%s]; [%s] takes sources, include, defines",
+    },
+    CodeRow {
+        code: "E1000",
+        format: "unknown system %q in [%s]; the systems are %s",
+    },
+    CodeRow {
+        code: "E1001",
+        format: "\"%s\" is not a C name; a C name is letters, digits and _, not starting with a digit",
+    },
+    CodeRow {
+        code: "E1001",
+        format: "the C name %s clashes with %s that the compiler writes; give the function another name with @extern",
+    },
+    CodeRow {
+        code: "E1002",
+        format: "%s of C function %s has type %s; a C function takes numbers, bool and Ptr<T>",
+    },
+    CodeRow {
+        code: "E1002",
+        format: "C function %s returns %s; a C function returns numbers, bool, Ptr<T> or nothing",
+    },
+    CodeRow {
+        code: "E1003",
+        format: "the type of constant %q is not known here; write it as `const %s: Type = ...`",
+    },
+    CodeRow {
+        code: "E1004",
+        format: "a source line or column must be below %s; split the file or the line",
+    },
+    CodeRow {
+        code: "E1010",
+        format: "a tuple index must be a constant integer; use a pattern such as `const #[first, second] = pair` to read the elements",
+    },
+    CodeRow {
+        code: "E1011",
+        format: "index %d is out of range for %s, whose indexes are 0 to %d",
+    },
+    CodeRow {
+        code: "E1012",
+        format: "cannot derive %s for %s: its base type %s does not implement %s",
+    },
+    CodeRow {
+        code: "E1013",
+        format: "%s cannot be used as a value: %s; wrap it in an arrow function, such as `%s`",
+    },
+    CodeRow {
+        code: "E1014",
+        format: "cannot implement %s for %s: %s on a distinct type compares the base value",
+    },
+    CodeRow {
+        code: "E1020",
+        format: "%s does not implement %s, which %s needs for type parameter %s",
+    },
+    CodeRow {
+        code: "E1020",
+        format: "%s does not implement %s, which %s needs for type parameter %s; declare it as <%s: %s>",
+    },
+    CodeRow {
+        code: "E1021",
+        format: "`implement %s for %s` must name the type as %s, with the type parameters of its declaration in order",
+    },
+    CodeRow {
+        code: "E1022",
+        format: "Dynamic takes one trait argument",
+    },
+    CodeRow {
+        code: "E1022",
+        format: "Dynamic takes a trait, and %s is not a trait",
+    },
+    CodeRow {
+        code: "E1023",
+        format: "Dynamic<%s> needs Self as the first parameter of every function of %s, and %s.%s does not take it first",
+    },
+    CodeRow {
+        code: "E1023",
+        format: "Dynamic<%s> needs Self only as the first parameter of every function of %s, and %s.%s names it elsewhere",
+    },
+    CodeRow {
+        code: "E1024",
+        format: "Dynamic has no function %s; Dynamic.of(value) is its only function",
+    },
+    CodeRow {
+        code: "E1024",
+        format: "Dynamic.of takes one value",
+    },
+    CodeRow {
+        code: "E1024",
+        format: "Dynamic.of needs an expected Dynamic<Trait> type; annotate it, as in `const item: Dynamic<Show> = Dynamic.of(value)`",
+    },
+    CodeRow {
+        code: "E1025",
+        format: "%s.%s takes a mutable Self, and a Dynamic<%s> cannot be passed to it: its value is shared by every copy",
+    },
+    CodeRow {
+        code: "E1050",
+        format: "@const function %s %s; an @const function takes and returns numbers, bool, char, string, bytes, Array, Map, FixedArray, Option, Result, tuples, and structs, enums and distinct types made of these",
+    },
+    CodeRow {
+        code: "E1051",
+        format: "@const function %s declares `uses %s`; an @const function may use only alloc",
+    },
+    CodeRow {
+        code: "E1051",
+        format: "@const function %s uses %s%s; an @const function may use only alloc",
+    },
+    CodeRow {
+        code: "E1052",
+        format: "@const function %s %s; an @const function calls only @const functions, constructors and the std functions of %s that take no function",
+    },
+    CodeRow {
+        code: "E1052",
+        format: "constant %s cannot be computed while compiling: %s",
+    },
+    CodeRow {
+        code: "E1053",
+        format: "constant %s panicked while the compiler computed it: %s",
+    },
+    CodeRow {
+        code: "E1054",
+        format: "constant %s needs more than %s evaluation steps; %s",
+    },
+    CodeRow {
+        code: "E1055",
+        format: "constant %s needs more than 64 MiB of values (%s); %s",
+    },
+    CodeRow {
+        code: "E1056",
+        format: "constant %s makes more than %s nested calls; a self-call in tail position runs as a loop and does not count",
+    },
+    CodeRow {
+        code: "E1056",
+        format: "constant %s holds a value nested more than %s levels deep; the compiler writes a computed value only up to that depth",
+    },
+    CodeRow {
+        code: "E1056",
+        format: "constant %s nests calls, blocks and expressions more than %s deep; a self-call in tail position runs as a loop and does not count",
+    },
+    CodeRow {
+        code: "E1057",
+        format: "constant %s is read by an @const function while it is computed, so it is defined in terms of itself",
+    },
+    CodeRow {
+        code: "E1100",
+        format: "await is allowed only in an async function, an async arrow or an async block, not %s",
+    },
+    CodeRow {
+        code: "E1102",
+        format: "await takes an Async<T>, found %s; only the handle of a task can be awaited",
+    },
+    CodeRow {
+        code: "E1103",
+        format: "this Async handle is not used; await it, keep it, pass it on, or let the task run with Async.detach(handle)",
+    },
+    CodeRow {
+        code: "E1104",
+        format: "async function %s cannot take a mutable parameter %s; its task outlives the call",
+    },
+    CodeRow {
+        code: "E1105",
+        format: "`for await (mutable ...)` is not allowed: a stream's values are not elements to change in place; write `for await (const x of stream)`",
+    },
+    CodeRow {
+        code: "E1105",
+        format: "`for (mutable ...)` is not allowed in an async body; change the elements through an index, as in `items[index].field = value`",
+    },
+    CodeRow {
+        code: "E1106",
+        format: "cannot use == on %s: a task handle is shared by identity; await the handles and compare the values",
+    },
+    CodeRow {
+        code: "E1106",
+        format: "cannot use == on %s: a stream is shared by identity; read the values and compare them",
+    },
+    CodeRow {
+        code: "E1106",
+        format: "%s cannot be a map key: %s",
+    },
+    CodeRow {
+        code: "E1108",
+        format: "async must be followed by function, an arrow function or a block, found %s",
+    },
+    CodeRow {
+        code: "E1109",
+        format: "Async takes one type argument, the value of the task",
+    },
+    CodeRow {
+        code: "E1110",
+        format: "an async arrow or block cannot capture %s, which is %s: the task copies its captures when it starts; keep state that changes in a Cell from std/cell",
+    },
+    CodeRow {
+        code: "E1110",
+        format: "an async arrow or block cannot change captured %s: the task copies its captures when it starts; keep state that changes in a Cell from std/cell",
+    },
+    CodeRow {
+        code: "E1111",
+        format: "parameter %s of async function %s has a function type, so it must be `escaping`: the task outlives the call",
+    },
+    CodeRow {
+        code: "E1112",
+        format: "async generator %s must declare its return type as AsyncGenerator<T>, not Generator<T>; write AsyncGenerator<T>",
+    },
+    CodeRow {
+        code: "E1112",
+        format: "async generator %s must declare its return type as AsyncGenerator<T>",
+    },
+    CodeRow {
+        code: "E1113",
+        format: "generator %s cannot return AsyncGenerator<T>, which needs an async body; declare it as `async function* %s`",
+    },
+    CodeRow {
+        code: "E1114",
+        format: "AsyncGenerator takes one type argument, the type of the values it yields",
+    },
+    CodeRow {
+        code: "E1115",
+        format: "`const %s = yield value` needs a coroutine, and an async generator has no input; write `yield value`",
+    },
+    CodeRow {
+        code: "E1116",
+        format: "yield* in an async generator needs a %s, found %s; write `for (const x of g) { yield x }`",
+    },
+    CodeRow {
+        code: "E1116",
+        format: "yield* in an async generator needs a %s, found %s",
+    },
+    CodeRow {
+        code: "E1122",
+        format: "for await is allowed only in an async function, an async arrow, an async block or an async generator, not %s",
+    },
+    CodeRow {
+        code: "E1123",
+        format: "for await reads an AsyncGenerator<T>, found %s; read a Generator<T> with `for (const x of g)`, which works in an async body",
+    },
+    CodeRow {
+        code: "E1123",
+        format: "for await reads an AsyncGenerator<T>, found %s; loop with `for (const handle of handles)` and `await handle` in the body",
+    },
+    CodeRow {
+        code: "E1123",
+        format: "for await reads an AsyncGenerator<T>, found %s",
+    },
+    CodeRow {
+        code: "E1124",
+        format: "for ... of cannot read %s, whose values may wait; write `for await (const x of stream)` in an async body",
+    },
+    CodeRow {
+        code: "E1150",
+        format: "%s cannot take an Async<void>: type parameter %s would be void outside Async<%s>, and a task with no value gives none",
+    },
+    CodeRow {
+        code: "E1190",
+        format: "%s: %s is not Sendable%s",
+    },
+    CodeRow {
+        code: "E1191",
+        format: "%s holds a Scope; a Scope can be passed to a function, but not stored in a field, element, tuple or constructor",
+    },
+    CodeRow {
+        code: "E1191",
+        format: "a function cannot return a Scope (%s): every thread of a Scope ends when its Thread.scope returns",
+    },
+    CodeRow {
+        code: "E1191",
+        format: "a generator, coroutine, stream or task cannot hold a Scope (%s): it can run after its Thread.scope returns",
+    },
+    CodeRow {
+        code: "E1191",
+        format: "an escaping closure or a task cannot capture Scope %q; pass the Scope to a function as a parameter, or open a new Thread.scope inside the closure",
+    },
+    CodeRow {
+        code: "E1192",
+        format: "Thread.start takes a plain function; use Thread.startAsync to run an async function on a thread",
+    },
+    CodeRow {
+        code: "E1193",
+        format: "a thread function must be an arrow function written at the call or the name of a top-level function, so its captures can be checked",
+    },
+    CodeRow {
+        code: "E1194",
+        format: "cannot write `%s Sendable`: the compiler implements Sendable for every type whose parts can cross a thread",
+    },
+    CodeRow {
+        code: "E1195",
+        format: "cannot use == on %s: %s is shared by identity; compare the values it gives",
+    },
+    CodeRow {
+        code: "E1195",
+        format: "%s cannot be a map key: %s",
+    },
+    CodeRow {
+        code: "E1200",
+        format: "a template after an expression is a tagged template, and only a name or a dotted name can be its tag",
+    },
+    CodeRow {
+        code: "E1200",
+        format: "a tag takes no type arguments; the tag's parameters give its type",
+    },
+    CodeRow {
+        code: "E1201",
+        format: "a tag must be a function of (Array<string> or Template.Raw, Array<T>) with no mutable parameter, found %s",
+    },
+    CodeRow {
+        code: "E1202",
+        format: "value %s of the tagged template is %s, but the tag takes values of type %s; convert it inside the ${}",
+    },
+    CodeRow {
+        code: "E1202",
+        format: "value %s of the tagged template is void; a value must have the tag's value type",
+    },
+    CodeRow {
+        code: "E1203",
+        format: "a template at the start of a line is not tagged by the name that ends the line before; join the lines to tag it",
+    },
+    CodeRow {
+        code: "E1210",
+        format: "a parameter without a default cannot follow one with a default; give %q a default or move it before %q",
+    },
+    CodeRow {
+        code: "E1211",
+        format: "a mutable parameter cannot have a default",
+    },
+    CodeRow {
+        code: "E1212",
+        format: "a parameter default must be a constant",
+    },
+    CodeRow {
+        code: "E1213",
+        format: "an arrow function parameter cannot have a default",
+    },
+    CodeRow {
+        code: "E1213",
+        format: "a function type cannot have parameter defaults",
+    },
+    CodeRow {
+        code: "E1214",
+        format: "a trait function cannot have parameter defaults",
+    },
+    CodeRow {
+        code: "E1215",
+        format: "a function of an extern block cannot have parameter defaults",
+    },
+    CodeRow {
+        code: "E1216",
+        format: "optional parameters are written with a default; write %q",
+    },
+    CodeRow {
+        code: "E1216",
+        format: "an arrow function parameter cannot be optional; write %q",
+    },
+    CodeRow {
+        code: "E1220",
+        format: "a distinct type's `requires` needs a pattern here, found %s",
+    },
+    CodeRow {
+        code: "E1220",
+        format: "a distinct type takes one `requires` list; join its patterns with `&&`",
+    },
+    CodeRow {
+        code: "E1220",
+        format: "`implements` and `derives` come before `requires` on a distinct type",
+    },
+    CodeRow {
+        code: "E1221",
+        format: "distinct type %s cannot have a requires list: its base %s is not an integer type or string",
+    },
+    CodeRow {
+        code: "E1222",
+        format: "%s refines string, so its patterns are string literals; `%s` compares integers",
+    },
+    CodeRow {
+        code: "E1222",
+        format: "the bound of `%s` does not fit %s's base %s",
+    },
+    CodeRow {
+        code: "E1222",
+        format: "the bound of `%s` must be an integer constant: a literal or a top-level const",
+    },
+    CodeRow {
+        code: "E1222",
+        format: "the literal %s cannot be proven for %s's base %s; the prover keeps integers as int and cannot prove 2^63 - 1, -(2^63 - 1) or a u64 from 2^63 up",
+    },
+    CodeRow {
+        code: "E1222",
+        format: "the literal %s is not a value of %s's base %s",
+    },
+    CodeRow {
+        code: "E1222",
+        format: "a refinement pattern is a comparison, a literal or alternatives of them, found %s",
+    },
+    CodeRow {
+        code: "E1223",
+        format: "%s does not satisfy %s (%s)",
+    },
+    CodeRow {
+        code: "E1223",
+        format: "%s.from needs %s to satisfy %s; check it first or call %s.check",
+    },
+    CodeRow {
+        code: "E1240",
+        format: "a type's `uses` list takes one effect, or several in parentheses: `uses (%s, %s)`",
+    },
+    CodeRow {
+        code: "E1241",
+        format: "`%s` is an effect, not a type",
+    },
+    CodeRow {
+        code: "E1241",
+        format: "`%s` is an effect, not a type; a type takes several effects in parentheses: write `uses (%s)`",
+    },
+    CodeRow {
+        code: "E1242",
+        format: "`%s` is listed twice in this `uses` list",
+    },
+    CodeRow {
+        code: "E1250",
+        format: "%s is not defined on %s; compare the lanes with %s",
+    },
+    CodeRow {
+        code: "E1250",
+        format: "%s is not defined on %s: no SIMD instruction divides integer lanes; read the lanes with v[i] and divide them one at a time",
+    },
+    CodeRow {
+        code: "E1250",
+        format: "%s is not defined on %s; shift the lanes with %s",
+    },
+    CodeRow {
+        code: "E1250",
+        format: "%s is not defined on %s, whose lanes are floats; it takes integer vectors",
+    },
+    CodeRow {
+        code: "E1251",
+        format: "%s needs two vectors of the same type, found %s and %s",
+    },
+    CodeRow {
+        code: "E1251",
+        format: "%s needs two vectors of the same type, found %s and %s; make a vector of the scalar with Simd.splat(...)",
+    },
+    CodeRow {
+        code: "E1252",
+        format: "a lane of %s cannot be assigned, since a vector is a value; write `v = Simd.withLane(v, i, x)`",
+    },
+    CodeRow {
+        code: "E1253",
+        format: "%s needs %d lanes, found %d",
+    },
+    CodeRow {
+        code: "E1254",
+        format: "%s takes its vector type from where the result goes or from a type argument, as in `const ones: F32x4 = Simd.splat(1.0)` or `Simd.splat<F32x4>(1.0)`",
+    },
+    CodeRow {
+        code: "E1254",
+        format: "%s takes its vector type from where the result goes or from a type argument, as in `const lanes: Option<F32x8> = Simd.load(items, 0)` or `Simd.load<F32x8>(items, 0)`",
+    },
+    CodeRow {
+        code: "E1255",
+        format: "%s has no vector type: a vector holds 16 or 32 bytes of i8 to u64, f32 or f64 lanes",
+    },
+    CodeRow {
+        code: "E1255",
+        format: "%s takes a FixedArray of known length, found %s",
+    },
+    CodeRow {
+        code: "E1256",
+        format: "%s takes a vector, found %s",
+    },
+    CodeRow {
+        code: "E1260",
+        format: "the lanes of %s are a list literal of constants, one per lane, as in `Simd.shuffle(v, [3, 2, 1, 0])`",
+    },
+    CodeRow {
+        code: "E1260",
+        format: "%s takes %d lanes for %s, found %d",
+    },
+    CodeRow {
+        code: "E1260",
+        format: "lane %d is out of range for %s, whose lanes are 0 to %d",
+    },
+    CodeRow {
+        code: "E1260",
+        format: "a lane of %s must be a constant, as in `Simd.shuffle(v, [3, 2, 1, 0])`",
+    },
+    CodeRow {
+        code: "E1261",
+        format: "%s does not take %s, whose lanes are floats; it takes integer vectors",
+    },
+    CodeRow {
+        code: "E1261",
+        format: "%s does not take %s, which is unsigned; it takes signed and float vectors",
+    },
+    CodeRow {
+        code: "E1261",
+        format: "%s takes the mask %s for %s, found %s",
+    },
+    CodeRow {
+        code: "E1261",
+        format: "%s writes %s into an Array<%s>, found %s",
+    },
+    CodeRow {
+        code: "E1270",
+        format: "the step of Ranges.stepped is 0, so the range is always empty; use a step other than 0",
+    },
+    CodeRow {
+        code: "E1360",
+        format: "%s can only be the value of a top-level const; use %s",
+    },
+    CodeRow {
+        code: "E1410",
+        format: "the callback of %s cannot be async: it runs while the lock is held, and a task must not suspend there",
+    },
+    CodeRow {
+        code: "E1411",
+        format: "Atomic<%s> is not allowed: an Atomic holds bool or an integer type up to 64 bits; keep other values in a Shared from std/shared",
+    },
+    CodeRow {
+        code: "E1412",
+        format: "Atomic.add needs an integer type, found Atomic<bool>; use Atomic.store or Atomic.compareExchange",
+    },
+    CodeRow {
+        code: "E1500",
+        format: "this statement is unreachable: the statement before it always leaves the block",
+    },
+    CodeRow {
+        code: "E1510",
+        format: "%q is never reassigned; declare it with `const`",
+    },
+    CodeRow {
+        code: "E1600",
+        format: "unknown target %s; the targets are %s",
+    },
+    CodeRow {
+        code: "E1601",
+        format: "-sanitize cannot build for %s: sanitizer runtimes do not cross-link; build without -sanitize",
+    },
+    CodeRow {
+        code: "E1660",
+        format: "the C file %s of package %s does not exist",
+    },
+    CodeRow {
+        code: "E1661",
+        format: "the path %s of package %s leaves the package folder; a C path stays inside it",
+    },
+    CodeRow {
+        code: "E1662",
+        format: "the C file %s of package %s does not compile: %s",
+    },
+    CodeRow {
+        code: "E1663",
+        format: "package %s binds %s, but its narra.toml has no [dependencies] entry for %s",
+    },
+    CodeRow {
+        code: "E1664",
+        format: "package %s has no [c] table, so %s names no C file of it",
+    },
+    CodeRow {
+        code: "E1665",
+        format: "package %s names an upstream in [c], but only a package fetched as a dependency can",
+    },
+];
+
+/// Long diagnostic explanations printed by the `explain` command
+pub const EXPLANATIONS: &[Explanation] = &[
+    Explanation {
+        code: "E0001",
+        text: "A block comment starts with `/*` and must end with `*/`. The file ended first.\nFix: add `*/` where the comment ends.",
+    },
+    Explanation {
+        code: "E0002",
+        text: "Single quotes write a `char`, which holds exactly one character. Text of any other length is a string.\nFix: use double quotes.\nExample: `'ab'` becomes `\"ab\"`.",
+    },
+    Explanation {
+        code: "E0003",
+        text: "Narra has no semicolons. A line break ends a statement.\nFix: inside brackets or between struct literal fields, replace the `;` with a comma. When more code follows on the same line, replace it with a line break. Otherwise delete it.\nExample: `return 0;` becomes `return 0`.",
+    },
+    Explanation {
+        code: "E0004",
+        text: "This character cannot start any token, such as `\\` outside a string or a symbol Narra does not use.\nFix: delete the character, or put it inside a string or a comment.",
+    },
+    Explanation {
+        code: "E0005",
+        text: "A backslash in a string or character literal starts an escape, and the file ended right after it.\nFix: finish the escape, for example `\\n`, and close the literal.",
+    },
+    Explanation {
+        code: "E0006",
+        text: "A `\\u` escape writes its code point in braces.\nFix: `\"\\u0041\"` becomes `\"\\u{41}\"`.",
+    },
+    Explanation {
+        code: "E0007",
+        text: "A `\\u{...}` escape holds only hexadecimal digits and ends with `}`.\nFix: write the code point in hexadecimal, as in `\"\\u{1F600}\"`.",
+    },
+    Explanation {
+        code: "E0008",
+        text: "The character after the backslash is not an escape. The escapes are `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, `` \\` ``, `\\$` and `\\u{...}`.\nFix: use one of these escapes, or write `\\\\` for a backslash.",
+    },
+    Explanation {
+        code: "E0009",
+        text: "A string or character literal must close on the line where it starts.\nFix: add the closing quote. For text over several lines, use `\\n` or a template string.",
+    },
+    Explanation {
+        code: "E0010",
+        text: "A template string starts with a backtick and must end with one. The file ended first.\nFix: add the closing backtick, and check that every `${` has its `}`.",
+    },
+    Explanation {
+        code: "E0011",
+        text: "The parser needs a particular symbol here, such as a closing parenthesis or brace, and found another token.\nFix: add the symbol the message names, or remove the extra token before it.\nExample: `(1 + 2` becomes `(1 + 2)`.",
+    },
+    Explanation {
+        code: "E0012",
+        text: "A name is needed here, for example after `const` or `function`. A keyword is not a name.\nFix: write a name, or rename a name that is a keyword.\nExample: `const if = 1` becomes `const cond = 1`.",
+    },
+    Explanation {
+        code: "E0013",
+        text: "A statement ends at a line break or a `}`. Another token follows the statement on the same line.\nFix: put the next statement on its own line.\nExample: `const x = 1 const y = 2` becomes two lines.",
+    },
+    Explanation {
+        code: "E0014",
+        text: "Imports name the module as a namespace or list the names. There is no default import.\nFix: `import X from \"std/int\"` becomes `import * as X from \"std/int\"`.",
+    },
+    Explanation {
+        code: "E0015",
+        text: "An import names its module with a string literal after `from`.\nFix: `from std/array` becomes `from \"std/array\"`.",
+    },
+    Explanation {
+        code: "E0016",
+        text: "An implement block cannot be exported. Other modules use it through the trait and the type.\nFix: remove `export` from the implement block, and export the trait and the type.",
+    },
+    Explanation {
+        code: "E0017",
+        text: "A test is run by the test runner and is never called from code, so it cannot be exported.\nFix: remove `export` before `test`.",
+    },
+    Explanation {
+        code: "E0018",
+        text: "A test is named with a string literal.\nFix: `test parsesInts { ... }` becomes `test \"parses ints\" { ... }`.",
+    },
+    Explanation {
+        code: "E0019",
+        text: "The top level of a file holds only declarations, such as imports, functions, constants, types, traits, implement blocks and tests. A statement such as `let` or a call belongs inside a function.\nFix: move the statement into a function, or declare a `const` instead of a `let`.",
+    },
+    Explanation {
+        code: "E0020",
+        text: "Arrays are written `Array<T>`, not `T[]`.\nFix: `xs: int[]` becomes `xs: Array<int>`.",
+    },
+    Explanation {
+        code: "E0023",
+        text: "A trait takes no type parameters. Inside the trait, `Self` stands for the type that implements it.\nFix: `trait Describe<T> { function describe(value: T): string }` becomes `trait Describe { function describe(value: Self): string }`.",
+    },
+    Explanation {
+        code: "E0024",
+        text: "A trait body holds function signatures only. Fields, constants and other declarations cannot go in it.\nFix: move the item out of the trait, or turn it into a function signature.",
+    },
+    Explanation {
+        code: "E0025",
+        text: "A trait function is a signature without a body. Each implement block writes the body for its type.\nFix: delete the body in the trait, and write it in each `implement` block.",
+    },
+    Explanation {
+        code: "E0026",
+        text: "Functions in an implement block are called through the trait, so they take no `export`.\nFix: remove `export`, and export the trait instead.",
+    },
+    Explanation {
+        code: "E0027",
+        text: "An implement block holds function definitions only.\nFix: move constants and other declarations out of the block.",
+    },
+    Explanation {
+        code: "E0028",
+        text: "An arrow function cannot take a `mutable` parameter.\nFix: remove `mutable`, or write a named function for the code that changes the parameter.",
+    },
+    Explanation {
+        code: "E0029",
+        text: "A block opened with `{` was not closed before the end of the file.\nFix: add the missing `}`.",
+    },
+    Explanation {
+        code: "E0030",
+        text: "A `for ... of` loop declares its item, as in `for (const item of items)`. A `for await` loop declares it with `const`.\nFix: `for (item of items)` becomes `for (const item of items)`.",
+    },
+    Explanation {
+        code: "E0031",
+        text: "A `for` loop goes over its items with `of`. There is no `for ... in`.\nFix: `for (const item in items)` becomes `for (const item of items)`. For the keys of a map, loop over `Map.keys`.",
+    },
+    Explanation {
+        code: "E0032",
+        text: "A `{` at the start of a statement opens a block, and a block must belong to a statement such as `if`, `while` or `for`.\nFix: remove the braces, or put the block under the statement it belongs to.",
+    },
+    Explanation {
+        code: "E0033",
+        text: "There is no strict equality. `==` already compares without conversions.\nFix: `===` becomes `==`, and `!==` becomes `!=`.",
+    },
+    Explanation {
+        code: "E0035",
+        text: "In a `Map { ... }` literal, a key that is a literal is written as it is. Any other key, such as a name, goes in brackets.\nFix: `Map { k: 1 }` becomes `Map { [k]: 1 }`, or `Map { \"k\": 1 }` for the text.",
+    },
+    Explanation {
+        code: "E0036",
+        text: "A struct literal may copy one other value with `...`, and the spread comes before the fields it changes.\nFix: `Point { x: 3, ...base }` becomes `Point { ...base, x: 3 }`.",
+    },
+    Explanation {
+        code: "E0038",
+        text: "There is no `null` or `undefined`. A value that may be missing has type `Option<T>`.\nFix: `null` becomes `None`.",
+    },
+    Explanation {
+        code: "E0039",
+        text: "An expression is needed here, such as a value, a name or a call, and this token cannot start one.\nFix: write the missing value, or remove the extra token.",
+    },
+    Explanation {
+        code: "E0040",
+        text: "A `${` in a template string opens an expression that must close with `}` inside the string.\nFix: add the `}` that closes the expression.",
+    },
+    Explanation {
+        code: "E0041",
+        text: "The expression inside `${...}` in a template string has an error in its characters. The text after the colon gives that error.\nFix: correct the expression inside `${...}`.",
+    },
+    Explanation {
+        code: "E0042",
+        text: "In a pattern, `-` may only start a negative number.\nFix: write the number right after the `-`, as in `-1 => ...`.",
+    },
+    Explanation {
+        code: "E0043",
+        text: "`opaque` hides a type's contents from other modules, so it applies only to an exported type.\nFix: write `export opaque struct`, or remove `opaque`.",
+    },
+    Explanation {
+        code: "E0044",
+        text: "A distinct type is declared with the two words `distinct type`.\nFix: `distinct UserId = int` becomes `distinct type UserId = int`.",
+    },
+    Explanation {
+        code: "E0045",
+        text: "`opaque` applies only to a struct or a distinct type.\nFix: write `export opaque struct` or `export opaque distinct type`, or remove `opaque`.",
+    },
+    Explanation {
+        code: "E0046",
+        text: "A generator, declared with `function*`, must be a top-level function, not a function in a trait or an implement block. Inside it, `yield` always takes a value and is a statement of its own.\nFix: move the generator to the module level, write `yield value`, or put the `yield` on its own line.",
+    },
+    Explanation {
+        code: "E0047",
+        text: "`from` after a result type names the parameter that the result shares.\nFix: write a parameter name after `from`, as in `function first(items: Array<Item>): Item from items`, or remove `from`.",
+    },
+    Explanation {
+        code: "E0048",
+        text: "Expressions, statements, patterns and types may nest only so deep, so that every pass of the compiler and the language server stays within its stack. A level of nesting (a call, a parenthesis, an array, a closure, a block, a pattern or a type inside another) counts two units, and the limit is 1600 units, so code may nest 800 levels. A chain does not count: any number of operators in a row, `else if` branches, calls, member accesses or indexes is fine, because every pass walks a chain in a loop.\nFix: split the code into smaller parts, for example with local names or helper functions.",
+    },
+    Explanation {
+        code: "E0100",
+        text: "The import path names no module this compiler has. The message lists the modules it supports.\nFix: correct the path, for example `\"std/arrays\"` becomes `\"std/array\"`.",
+    },
+    Explanation {
+        code: "E0101",
+        text: "The module exists, but it exports no name like this one.\nFix: check the spelling, or add `export` to the declaration in that module.",
+    },
+    Explanation {
+        code: "E0102",
+        text: "Two functions in one module have the same name, counting imported functions. Each function name is used once.\nFix: rename one of the functions, or import the other one under a new name with `as`.",
+    },
+    Explanation {
+        code: "E0103",
+        text: "A name cannot be declared again while it is still in scope in the same function, even in an inner block. Parameters count, and `_` is exempt.\nFix: pick a new name, or assign to the existing `let` with `=`.",
+    },
+    Explanation {
+        code: "E0104",
+        text: "Two types in one module have the same name. Structs, enums, distinct types, aliases and imported types share one set of names.\nFix: rename one of the types.",
+    },
+    Explanation {
+        code: "E0105",
+        text: "A struct declares two fields with the same name.\nFix: rename or delete one of the fields.",
+    },
+    Explanation {
+        code: "E0106",
+        text: "A field default must be a constant value, such as a literal or a top-level `const`. A function call is not allowed.\nFix: use a constant value, or set the field where the struct is built.",
+    },
+    Explanation {
+        code: "E0108",
+        text: "A generic type refers to itself with larger type arguments, as in `struct Nested<T> { inner: Option<Nested<Array<T>>> }`. Each instance needs its own C type, so the instances would never end.\nFix: refer to the type with its own type arguments, as in `Nested<T>`, or hold the value in an enum or a `Box`.",
+    },
+    Explanation {
+        code: "E0109",
+        text: "A struct that holds itself directly would have no finite size.\nFix: put the field in an enum, a `Box` or an array.\nExample: `next: Node` becomes `next: Option<Node>`.",
+    },
+    Explanation {
+        code: "E0110",
+        text: "`Box<T>` takes exactly one type argument, the type of the boxed value.\nFix: write one type argument, as in `Box<Node>`.",
+    },
+    Explanation {
+        code: "E0111",
+        text: "`Map` takes two type arguments, the key type and the value type.\nFix: write both, as in `Map<string, int>`.",
+    },
+    Explanation {
+        code: "E0112",
+        text: "`Array` takes exactly one type argument, the element type.\nFix: write one type argument, as in `Array<int>`.",
+    },
+    Explanation {
+        code: "E0113",
+        text: "Narra has no `number` type. Integers and floats are separate types.\nFix: use `int` for whole numbers or `f64` for floats.",
+    },
+    Explanation {
+        code: "E0114",
+        text: "The boolean type is `bool`.\nFix: `boolean` becomes `bool`.",
+    },
+    Explanation {
+        code: "E0115",
+        text: "A generic type takes one type argument for each of its type parameters.\nFix: write all of them. For `struct Pair<A, B>`, `Pair<int>` becomes `Pair<int, string>`.",
+    },
+    Explanation {
+        code: "E0116",
+        text: "A tuple type is written `#[A, B]`. There is no `Tuple` type name.\nFix: `Tuple<int, string>` becomes `#[int, string]`.",
+    },
+    Explanation {
+        code: "E0117",
+        text: "This type has no type parameters, so it takes no type arguments.\nFix: remove the `<...>` after the type name.",
+    },
+    Explanation {
+        code: "E0118",
+        text: "No type with this name is declared or imported here.\nFix: check the spelling, declare the type, or import it from its module.",
+    },
+    Explanation {
+        code: "E0119",
+        text: "The value has a different type from the one this place needs. Types are never converted on their own, so an `int` is not an `f64` and a distinct type is not its base type.\nFix: pass a value of the expected type, or convert it with a function such as `Float.from`.",
+    },
+    Explanation {
+        code: "E0120",
+        text: "The base of a distinct type must be a type that is already known. It cannot be the type itself or a distinct type declared after it.\nFix: declare the base type first, or use a type such as `int` as the base.",
+    },
+    Explanation {
+        code: "E0190",
+        text: "A top-level constant has the same name as another constant, a function, a type or an import in the module.\nFix: rename one of them.",
+    },
+    Explanation {
+        code: "E0191",
+        text: "A constant's value refers back to the constant, directly or through other constants.\nFix: write a value without the cycle for one of the constants.",
+    },
+    Explanation {
+        code: "E0192",
+        text: "A top-level constant holds only literals, constructors, struct and array literals, function names and other constants. It cannot call a function.\nFix: write the value out, or compute it inside a function.",
+    },
+    Explanation {
+        code: "E0193",
+        text: "A top-level constant holds only literals, constructors, struct and array literals, function names and other constants. An element read, a closure, a `match`, an `is` test, a block expression and `await` are not allowed in it.\nFix: write the value out, or compute it inside a function.",
+    },
+    Explanation {
+        code: "E0194",
+        text: "Each constructor of an enum needs its own name.\nFix: rename or delete one of the two constructors.",
+    },
+    Explanation {
+        code: "E0195",
+        text: "A generator, declared with `function*`, returns `Generator<T>`, or `Coroutine<In, Out>` when it takes an input on each resume. Its effects go on that return type.\nFix: write the return type, as in `function* count(): Generator<int> uses io`.",
+    },
+    Explanation {
+        code: "E0196",
+        text: "The body of a generator runs later, each time the generator is resumed. A `mutable` parameter would then refer to a caller's variable after the call has returned.\nFix: take the parameter without `mutable`.",
+    },
+    Explanation {
+        code: "E0197",
+        text: "`Coroutine<In, Out>` takes two type arguments, the input type and the output type. The functions of `std/coroutine` are called through the module and are not imported by name.\nFix: write both type arguments, and use `import * as Co from \"std/coroutine\"` with `Co.resume`.",
+    },
+    Explanation {
+        code: "E0200",
+        text: "An integer literal must fit in `int`, a 64-bit signed integer.\nFix: use a smaller value, or a sized type such as `u64` when the value fits in it.",
+    },
+    Explanation {
+        code: "E0201",
+        text: "Each `${...}` part of a template string must be a string. Numbers and other values are not converted on their own.\nFix: convert the part, as in `${Int.toString(count)}`.",
+    },
+    Explanation {
+        code: "E0202",
+        text: "A module imported with `import * as` is a name for its functions and types, not a value.\nFix: use a name from the module, as in `Arrays.length(xs)`.",
+    },
+    Explanation {
+        code: "E0203",
+        text: "No variable, constant, parameter or function with this name is in scope here.\nFix: check the spelling, declare the name, or import it.",
+    },
+    Explanation {
+        code: "E0204",
+        text: "The struct has no field with this name. This applies to field reads, struct literals and patterns.\nFix: check the spelling against the struct declaration.",
+    },
+    Explanation {
+        code: "E0205",
+        text: "An enum value may hold any of its constructors, and the field belongs to only some of them. The value must be narrowed to one constructor first.\nFix: test it with `is` or `match`, as in `if (shape is Shape.Circle(_)) { return shape.radius }`.",
+    },
+    Explanation {
+        code: "E0206",
+        text: "The value is narrowed to this enum constructor, and the constructor has no field with this name.\nFix: check the field names of the constructor in the enum declaration.",
+    },
+    Explanation {
+        code: "E0207",
+        text: "A `Box<T>` has one field, `value`.\nFix: read the boxed value with `.value`.",
+    },
+    Explanation {
+        code: "E0208",
+        text: "Narra has no `.length` field. Length is a function of the module for the type.\nFix: `xs.length` becomes `Arrays.length(xs)` with `import * as Arrays from \"std/array\"`. A string uses the `length` function of `std/string`.",
+    },
+    Explanation {
+        code: "E0209",
+        text: "This type has no fields to read with `.`, for example `int` or `string`.\nFix: remove the field read, or call a module function on the value.",
+    },
+    Explanation {
+        code: "E0210",
+        text: "Only arrays, maps, fixed arrays, vectors and tuples can be indexed with `[...]`.\nFix: index a value of one of those types, or read a field of the value.",
+    },
+    Explanation {
+        code: "E0211",
+        text: "Unary `-` negates a number, and the operand is not a number.\nFix: negate a number, or use `!` for a `bool`.",
+    },
+    Explanation {
+        code: "E0212",
+        text: "An empty array literal `[]` gives no element type, and nothing around it names one.\nFix: annotate the variable, as in `let xs: Array<int> = []`.",
+    },
+    Explanation {
+        code: "E0213",
+        text: "This error means the compiler reached a case it does not handle. It is a bug in narrac, not in your code.\nFix: report it at https://github.com/lxsmnsyc/narra/issues with the smallest program that shows it.",
+    },
+    Explanation {
+        code: "E0214",
+        text: "`==` and `!=` compare two values of the same type. Values of different types are never equal and are not converted.\nFix: convert one side so that both sides have the same type.",
+    },
+    Explanation {
+        code: "E0215",
+        text: "`<`, `<=`, `>` and `>=` need two values of the same type, and that type must be a number, `char`, `string` or `bytes`.\nFix: compare values of one of those types, for example a field of the value.",
+    },
+    Explanation {
+        code: "E0216",
+        text: "Strings are joined with a template string.\nFix: `a + \"x\" + b` becomes `` `${a}x${b}` ``. The fix is offered when every operand is a string name or literal.",
+    },
+    Explanation {
+        code: "E0217",
+        text: "Arithmetic needs two numbers of the same type. An `int` and an `f64` are not mixed, and neither side is converted on its own.\nFix: convert one side, as in `Float.from(count) * 0.5`.",
+    },
+    Explanation {
+        code: "E0218",
+        text: "`&`, `|`, `^`, `<<` and `>>` need two integers of the same type.\nFix: use integer operands of one type, and convert a float or a different integer type first.",
+    },
+    Explanation {
+        code: "E0219",
+        text: "This error means the compiler reached a case it does not handle. It is a bug in narrac, not in your code.\nFix: report it at https://github.com/lxsmnsyc/narra/issues with the smallest program that shows it.",
+    },
+    Explanation {
+        code: "E0220",
+        text: "The compiler cannot work out a type parameter or constant parameter of a generic function or type from the arguments or from the expected type.\nFix: write the type arguments, as in `none<int>()`, or annotate the variable that receives the value.",
+    },
+    Explanation {
+        code: "E0221",
+        text: "A literal `Name { ... }` builds a struct, and this name is not a struct type.\nFix: use the name of a struct, or build the value with a constructor or a function of its type.",
+    },
+    Explanation {
+        code: "E0222",
+        text: "A struct literal without a type name works only where the expected type is a struct, such as an annotated variable or a parameter.\nFix: write the type name, as in `Point { x: 1, y: 2 }`.",
+    },
+    Explanation {
+        code: "E0223",
+        text: "A struct literal gives the same field twice.\nFix: delete one of the two.",
+    },
+    Explanation {
+        code: "E0224",
+        text: "A struct literal must give every field that has no default.\nFix: add the missing field, or give the field a default in the struct declaration.",
+    },
+    Explanation {
+        code: "E0225",
+        text: "The expression gives no value, for example a call to a function that returns nothing, so it cannot be stored.\nFix: call the function as a statement of its own, or make the function return a value.",
+    },
+    Explanation {
+        code: "E0226",
+        text: "Only a variable, a field or an array element can be assigned. A map entry takes `=` but not a compound assignment such as `+=`.\nFix: assign to a variable, field or element. For a map entry, compute the new value and write `m[key] = value`.",
+    },
+    Explanation {
+        code: "E0227",
+        text: "A `const` cannot be reassigned, and a parameter is read-only unless it is declared `mutable`.\nFix: declare the variable with `let`. For a parameter, declare it as `mutable name` to change the caller's value, or change a `copy(name)`.",
+    },
+    Explanation {
+        code: "E0228",
+        text: "This expression on its own line has no effect, such as `x + 1` or a bare name, so its value would be lost.\nFix: assign the value, return it, or delete the line.",
+    },
+    Explanation {
+        code: "E0229",
+        text: "This call returns a `Result`, and the code ignores it, so a failure would go unnoticed.\nFix: handle the `Result` with `match` or `is`, or discard it on purpose with `const _ = ...`.",
+    },
+    Explanation {
+        code: "E0230",
+        text: "The function declares a result type, so every `return` gives a value of that type.\nFix: write the value after `return`.",
+    },
+    Explanation {
+        code: "E0231",
+        text: "The function declares no result type, so `return` cannot give a value.\nFix: add a result type, as in `function f(): int`, or write `return` alone.",
+    },
+    Explanation {
+        code: "E0232",
+        text: "`for ... of` goes over a Range, an Array, a Generator, `Str.chars`, `Array.entries`, `Map.keys` or `Map.entries`. Other values cannot be looped over directly.\nFix: loop over one of these, for example `Map.keys` for the keys of a map.",
+    },
+    Explanation {
+        code: "E0233",
+        text: "`break` leaves a loop, so it must be inside one.\nFix: delete the `break`, or use `return` to leave the function.",
+    },
+    Explanation {
+        code: "E0234",
+        text: "`continue` goes to the next turn of a loop, so it must be inside one.\nFix: delete the `continue`, or use `return` to leave the function.",
+    },
+    Explanation {
+        code: "E0235",
+        text: "An opaque struct hides its fields from other modules. Only the module that declares it can read them.\nFix: call a function of that module that returns the field.",
+    },
+    Explanation {
+        code: "E0236",
+        text: "Spreading a struct with `...` reads all of its fields, and an opaque struct hides its fields outside its module.\nFix: build the value with the functions of the declaring module.",
+    },
+    Explanation {
+        code: "E0237",
+        text: "The type arguments written on a struct or map literal make a type that differs from the type expected here.\nFix: change the type arguments to match, or delete them and let the expected type decide.",
+    },
+    Explanation {
+        code: "E0290",
+        text: "A top-level constant cannot be changed, not even one field or element of it.\nFix: copy it into a local first, as in `let table = copy(TABLE)`, and change the local.",
+    },
+    Explanation {
+        code: "E0291",
+        text: "`yield` and `yield*` work only directly in a `function*` body, not inside an arrow function or a block expression. `yield*` takes a generator with the same element type.\nFix: move the `yield` into the generator body, or pass `yield*` a generator of the right type.",
+    },
+    Explanation {
+        code: "E0292",
+        text: "A `return` in a generator ends it and takes no value. Values leave a generator through `yield`.\nFix: `return value` becomes `yield value` followed by `return`.",
+    },
+    Explanation {
+        code: "E0293",
+        text: "A coroutine is a generator that takes an input on each resume. Only a coroutine can receive a value from `yield`. A coroutine cannot use `yield*`, and `for ... of` cannot loop over it. Resuming changes the generator, so it is passed as `mutable`.\nFix: follow the message, for example `Co.resume(g)` becomes `Co.resume(mutable g)`.",
+    },
+    Explanation {
+        code: "E0294",
+        text: "An integer literal must fit in the sized type it has here, for example 0 to 255 for `u8`.\nFix: use a value in range, or a larger type.",
+    },
+    Explanation {
+        code: "E0295",
+        text: "Integers of different sizes are not mixed in one operation, and neither are `f32` and `f64`. Neither side is converted on its own.\nFix: convert one side with the function the message names.",
+    },
+    Explanation {
+        code: "E0296",
+        text: "An unsigned integer or vector has no negative values, so unary `-` is not allowed on it.\nFix: use a signed type, or subtract the value from another one.",
+    },
+    Explanation {
+        code: "E0297",
+        text: "A float literal of type `f32` must be finite in `f32`, and this value is too large.\nFix: use a smaller value, or the type `f64`.",
+    },
+    Explanation {
+        code: "E0301",
+        text: "An enum constructor takes one value for each of its fields. The call or pattern gives a different number.\nFix: pass one value per field. For `Rect(width: f64, height: f64)`, write `Shape.Rect(2.0, 3.0)`.",
+    },
+    Explanation {
+        code: "E0302",
+        text: "The compiler cannot work out the type arguments of a generic constructor or function here. A bare `None` with no expected type is one case.\nFix: annotate the variable, as in `const first: Option<int> = None`.",
+    },
+    Explanation {
+        code: "E0303",
+        text: "A constructor stores its field values, so a constructor argument cannot be `mutable`.\nFix: remove `mutable` before the argument.",
+    },
+    Explanation {
+        code: "E0304",
+        text: "The enum has no constructor with this name.\nFix: check the spelling against the enum declaration.",
+    },
+    Explanation {
+        code: "E0305",
+        text: "No function with this name is declared or imported in this module.\nFix: check the spelling, declare the function, or import it.",
+    },
+    Explanation {
+        code: "E0306",
+        text: "The module has no function with this name.\nFix: check the spelling against the module's exports.",
+    },
+    Explanation {
+        code: "E0308",
+        text: "The name before the `.` is not an imported module.\nFix: import the module first, as in `import * as Arrays from \"std/array\"`.",
+    },
+    Explanation {
+        code: "E0309",
+        text: "Narra has no method calls. Functions belong to modules.\nFix: `xs.push(v)` becomes `Arrays.push(mutable xs, v)`.",
+    },
+    Explanation {
+        code: "E0310",
+        text: "Each use of a generic function with new type arguments makes a new copy of it. This function calls itself with ever larger type arguments, so the copies would never end.\nFix: make the recursive calls use the same type arguments.",
+    },
+    Explanation {
+        code: "E0311",
+        text: "A built-in function was called with a different number of arguments from the number it takes.\nFix: pass the number of arguments the message gives.",
+    },
+    Explanation {
+        code: "E0312",
+        text: "This built-in function changes its argument, so the call marks the argument with `mutable`.\nFix: write `mutable` before the argument.",
+    },
+    Explanation {
+        code: "E0313",
+        text: "This built-in function does not change its arguments, so no argument takes `mutable`.\nFix: remove `mutable`.",
+    },
+    Explanation {
+        code: "E0314",
+        text: "A `mutable` argument is changed in place, so it must be a variable, a field or an array element. A literal or a call result is not.\nFix: store the value in a `let` variable first, and pass that variable.",
+    },
+    Explanation {
+        code: "E0315",
+        text: "A parameter without `mutable` is read-only, so the function cannot pass it on as `mutable`.\nFix: declare the parameter as `mutable name`, or pass a copy.",
+    },
+    Explanation {
+        code: "E0316",
+        text: "The call passes a different number of arguments from the number the function takes. A range such as `1 to 3` means the last parameters have defaults.\nFix: pass one argument for each parameter without a default.",
+    },
+    Explanation {
+        code: "E0317",
+        text: "This parameter is declared `mutable`, so the call marks its argument with `mutable` too.\nFix: write `mutable` before the argument.",
+    },
+    Explanation {
+        code: "E0318",
+        text: "This parameter is not declared `mutable`, so its argument takes no `mutable`.\nFix: remove `mutable`, or declare the parameter `mutable` if the function changes it.",
+    },
+    Explanation {
+        code: "E0319",
+        text: "A value passed as `mutable` can change during the call, so no other argument of the same call may use it.\nFix: read the value into a local first, then pass the local.\nExample: `set(mutable xs, xs[0])` becomes `const first = xs[0]` and `set(mutable xs, first)`.",
+    },
+    Explanation {
+        code: "E0320",
+        text: "Only the module that declares an opaque struct can build it with a literal.\nFix: call a function of that module that creates the value.",
+    },
+    Explanation {
+        code: "E0321",
+        text: "An opaque distinct type keeps `from`, and `check` for a refined type, to its own module. Only that module can create values.\nFix: call a function of the declaring module that creates the value.",
+    },
+    Explanation {
+        code: "E0322",
+        text: "A distinct type has only its generated functions, `from` and the unwrap function such as `toInt`, plus `check` when it is refined.\nFix: call one of those functions, or a function of the declaring module.",
+    },
+    Explanation {
+        code: "E0323",
+        text: "A constructor of a user enum is always written with its enum, in expressions and in patterns. Some, None, Ok and Err stay bare.\nFix: `Circle(1.0)` becomes `Shape.Circle(1.0)`.",
+    },
+    Explanation {
+        code: "E0324",
+        text: "Two enums visible here have this constructor, so the compiler cannot pick one.\nFix: write Enum.Name for the one you mean, for example `Level.Low`.",
+    },
+    Explanation {
+        code: "E0325",
+        text: "A generic function was called with an argument that cannot match its parameter, for example an int where Option<T> is expected.\nFix: pass a value of the shape the parameter asks for.",
+    },
+    Explanation {
+        code: "E0326",
+        text: "Explicit type arguments, as in f<int>(x), only go with a generic function or a trait function.\nFix: delete the type arguments, or call a generic function.",
+    },
+    Explanation {
+        code: "E0327",
+        text: "A generic function takes one type argument per type parameter, all or none. A trait call takes one, the type that Self stands for.\nFix: write every type argument, or none and let the arguments decide.",
+    },
+    Explanation {
+        code: "E0328",
+        text: "The named argument matches no parameter of the function.\nFix: use the parameter's name. When the message suggests a close name, the fix renames the argument.",
+    },
+    Explanation {
+        code: "E0329",
+        text: "The call gives the same parameter twice, by position and by name, or by name twice.\nFix: pass each parameter once.",
+    },
+    Explanation {
+        code: "E0330",
+        text: "Positional arguments come first. After a named argument, every argument is named.\nFix: name the argument, or move it before the named arguments.",
+    },
+    Explanation {
+        code: "E0331",
+        text: "Each parameter without a default needs an argument.\nFix: pass the argument, by position or by name.",
+    },
+    Explanation {
+        code: "E0332",
+        text: "Only a declared function takes named arguments. A function value, a built-in function, a constructor and the function of a distinct type take arguments by position.\nFix: remove the names, and pass the arguments in order.",
+    },
+    Explanation {
+        code: "E0400",
+        text: "The entry function starts the program. It takes the command-line arguments as one `Array<string>` and returns the exit code as an `int`. It may be `async`.\nFix: write it as `export function run(args: Array<string>): int`.",
+    },
+    Explanation {
+        code: "E0401",
+        text: "An import path that starts with the package name points at a file under `src/`. The path `app/util` is the file `src/util.nra`, and that file does not exist.\nFix: correct the path, or create the file.",
+    },
+    Explanation {
+        code: "E0402",
+        text: "Other modules can use only the declarations marked `export`.\nFix: add `export` before the declaration, or stop importing the name.",
+    },
+    Explanation {
+        code: "E0403",
+        text: "A type written as `Name.Type` must start with the alias of an imported module. No import in this file has that alias.\nFix: import the module with `import * as Name from \"...\"`, or correct the alias.",
+    },
+    Explanation {
+        code: "E0404",
+        text: "The module exports this name, but it is a function or a constant. Only a struct, enum, distinct type or type alias can be used as a type.\nFix: use the name of a type that the module exports.",
+    },
+    Explanation {
+        code: "E0405",
+        text: "In `narra.toml`, a line that starts with `[[` opens an array of tables, such as `[[binary]]`, and must end with `]]`.\nFix: end the line with `]]`.",
+    },
+    Explanation {
+        code: "E0406",
+        text: "In `narra.toml`, a line that starts with `[` names a table, such as `[package]`, and must end with `]`.\nFix: end the line with `]`.",
+    },
+    Explanation {
+        code: "E0407",
+        text: "A table or a key of `narra.toml` appears twice. TOML allows each table once and each key once per table, and the manifest reader and `narrac changeset` would otherwise disagree about which one counts.\nFix: delete one of the two, or merge them.",
+    },
+    Explanation {
+        code: "E0408",
+        text: "In a known table of `narra.toml`, every line that is not a table header or a comment must be `key = value`.\nFix: add the `=` and the value, or delete the line.",
+    },
+    Explanation {
+        code: "E0409",
+        text: "A value in `narra.toml` could not be read. A value is a quoted string, an array of strings, or an inline table in `[dependencies]` and `[overrides]`. The message says what is wrong, for example a string that is not closed.\nFix: write the value in one of these forms, such as `version = \"1.0.0\"`.",
+    },
+    Explanation {
+        code: "E0410",
+        text: "The package name is the first part of every import path of the package. It must be letters, digits and `_`, and start with a letter.\nFix: `name = \"my-app\"` becomes `name = \"my_app\"`.",
+    },
+    Explanation {
+        code: "E0411",
+        text: "Import paths that start with `std` name the standard library, so a package cannot have that name.\nFix: choose another `name` in `[package]`.",
+    },
+    Explanation {
+        code: "E0412",
+        text: "This key takes one string. The `version` of `[package]` and the `name` and `entry` of a `[[binary]]` are strings.\nFix: `entry = [\"main.run\"]` becomes `entry = \"main.run\"`.",
+    },
+    Explanation {
+        code: "E0413",
+        text: "The `search` key of `[link]` takes an array of strings, even for one folder.\nFix: `search = \"/opt/lib\"` becomes `search = [\"/opt/lib\"]`.",
+    },
+    Explanation {
+        code: "E0414",
+        text: "Every package needs a name in its `[package]` table. Only a workspace root without a `[package]` table can leave it out.\nFix: add `name = \"app\"` under `[package]`.",
+    },
+    Explanation {
+        code: "E0415",
+        text: "Each `[[binary]]` table makes one program. It needs the `name` of the executable and the `entry`, the function that starts it, written as `\"module.function\"` with the module path relative to `src/`.\nFix: add both keys, for example `name = \"app\"` and `entry = \"main.run\"`.",
+    },
+    Explanation {
+        code: "E0416",
+        text: "Each `[[binary]]` builds an executable named by its `name`, so two tables with one name would write the same file.\nFix: rename one of the binaries.",
+    },
+    Explanation {
+        code: "E0417",
+        text: "Each module gets a short hash that is part of its names in the generated C code. Two modules of the build got the same hash, so their names would clash.\nFix: rename one of the two files.",
+    },
+    Explanation {
+        code: "E0418",
+        text: "Modules cannot import each other in a cycle. The message lists the modules in the cycle.\nFix: move the shared declarations into a new module that both import, or merge the modules.",
+    },
+    Explanation {
+        code: "E0419",
+        text: "A program built from one file starts at an exported function `run`, and the file has none.\nFix: add `export function run(args: Array<string>): int`. Its result is the exit code.",
+    },
+    Explanation {
+        code: "E0420",
+        text: "The `entry` of a `[[binary]]` names a module and a function, as in `\"main.run\"`. That module has no exported function with that name.\nFix: declare `export function start(args: Array<string>): int` in the module, or correct the `entry`.",
+    },
+    Explanation {
+        code: "E0421",
+        text: "An import alias has the name of a type of this module. Both are written before a `.`, as in `Shape.Circle`, so the compiler could not tell them apart.\nFix: rename the alias, for example `import * as Shapes from \"...\"`. The compiler offers this fix.",
+    },
+    Explanation {
+        code: "E0422",
+        text: "Each alias in a file names one module. Two imports with one alias would make `Alias.name` ambiguous.\nFix: give one of the imports another alias.",
+    },
+    Explanation {
+        code: "E0423",
+        text: "A name imported with `import { name }` has the name of a function, constant or alias of this module.\nFix: rename the import with `as`, as in `import { length as textLength } from \"std/string\"`.",
+    },
+    Explanation {
+        code: "E0424",
+        text: "Two imports bring in the same name from different modules, so a call to that name would be ambiguous.\nFix: rename one of them with `as`, as in `import { parse as parseJson } from \"...\"`.",
+    },
+    Explanation {
+        code: "E0425",
+        text: "Importing a constructor by name is not allowed. Import the enum; its constructors come with it.\nFix: `import { Teacher }` becomes `import { SchoolPerson }`, and uses become `SchoolPerson.Teacher`.",
+    },
+    Explanation {
+        code: "E0430",
+        text: "A dependency is downloaded from a git repository at a tagged version, so its inline table needs both `git` and `version`.\nExample: `json = { git = \"https://example.com/narra-json\", version = \"1.2.0\" }`.",
+    },
+    Explanation {
+        code: "E0431",
+        text: "A version has three numbers, `MAJOR.MINOR.PATCH`, and no number starts with a zero unless it is 0 itself.\nFix: `\"1.0\"` becomes `\"1.0.0\"`, and `\"01.1.0\"` becomes `\"1.1.0\"`.",
+    },
+    Explanation {
+        code: "E0432",
+        text: "The inline table of a dependency takes `git` and `version`, each once. A member of the same workspace takes `workspace = true` alone.\nFix: remove the unknown or repeated key.",
+    },
+    Explanation {
+        code: "E0433",
+        text: "`std` is the standard library, which every package can import, and a package cannot depend on itself.\nFix: remove the entry from `[dependencies]` or `[overrides]`.",
+    },
+    Explanation {
+        code: "E0434",
+        text: "The name of a dependency is the first part of its import paths, so it can stand for one package only.\nFix: delete one of the two entries.",
+    },
+    Explanation {
+        code: "E0435",
+        text: "A dependency is an inline table of quoted strings, such as `{ git = \"...\", version = \"1.2.0\" }`, or `{ workspace = true }`. The value could not be read as one. A trailing comma or an unquoted value also causes this error.\nFix: write the table in that form.",
+    },
+    Explanation {
+        code: "E0436",
+        text: "The name of a dependency is the first part of its import paths. It must be letters, digits and `_`, and start with a letter.\nFix: use the `name` from the `[package]` table of the dependency.",
+    },
+    Explanation {
+        code: "E0437",
+        text: "A line of `narra.lock` is not `[[package]]` or `key = \"value\"`, or a value has the wrong form. `narrac build` writes this file, and it is not meant to be edited by hand.\nFix: undo the edit, or delete `narra.lock` and run `narrac build` to write it again.",
+    },
+    Explanation {
+        code: "E0438",
+        text: "An entry of `narra.lock` has an unknown, missing or repeated key, or a `tag` that does not belong to its `version`. `narrac build` writes this file.\nFix: undo the edit, or delete `narra.lock` and run `narrac build` to write it again.",
+    },
+    Explanation {
+        code: "E0439",
+        text: "Two entries of `narra.lock` have the same name and the same compatibility line. A package has one entry for each line in the build.\nFix: undo the edit, or delete `narra.lock` and run `narrac build` to write it again.",
+    },
+    Explanation {
+        code: "E0440",
+        text: "`narrac` runs `git` to fetch dependencies, and found no `git` program on `PATH`.\nFix: install git, or add its folder to `PATH`.",
+    },
+    Explanation {
+        code: "E0441",
+        text: "`narrac` could not list the tags of the repository with `git ls-remote`. The URL or path may be wrong, the network may be down, or the repository may need access rights. The message shows the first line of the git error.\nFix: check the `git` value of the dependency, and that git can reach the repository.",
+    },
+    Explanation {
+        code: "E0442",
+        text: "A version is fetched by its tag, and the repository has no tag with that name. The tag is `v1.2.0` for version `1.2.0`, or `json/v1.2.0` in a repository that holds several packages.\nFix: check the version, or push the tag to the repository.",
+    },
+    Explanation {
+        code: "E0443",
+        text: "A version in the cache has a `.hash` file next to it that records its commit and tree hashes. That file is missing or damaged, or the tree hash differs from the one `narra.lock` records.\nFix: delete the cached folder and its `.hash` file, then run `narrac build` to fetch it again.",
+    },
+    Explanation {
+        code: "E0444",
+        text: "Dependencies are cached in `$NARRA_CACHE`, or in `$HOME/.cache/narra` when that variable is not set. Neither variable is set.\nFix: set `NARRA_CACHE` or `HOME`.",
+    },
+    Explanation {
+        code: "E0445",
+        text: "Fetching a version into the cache failed while creating a folder, cloning the repository or checking out the tag. The message gives the step and the error.\nFix: check the free disk space and the permissions of the cache folder, then build again.",
+    },
+    Explanation {
+        code: "E0450",
+        text: "A package name stands for one source in a build. Here two packages require it from different repositories, or a workspace member has the name and a git dependency asks for it too.\nFix: add an entry for the package to `[overrides]` in the root `narra.toml`, or depend on the member with `{ workspace = true }`.",
+    },
+    Explanation {
+        code: "E0451",
+        text: "The repository has no tag for the version asked for, neither `v1.2.0` nor `json/v1.2.0` for version `1.2.0` of `json`.\nFix: check the `version` of the dependency, or tag that version in the repository.",
+    },
+    Explanation {
+        code: "E0452",
+        text: "`narra.lock` records the commit and tree hash of each version. The repository now has other hashes for the same tag, for example because the tag was moved. The build stops so that changed code is not used without notice.\nFix: find out why the tag changed. If the new code is trusted, delete `narra.lock` and run `narrac build` to record the new hashes.",
+    },
+    Explanation {
+        code: "E0453",
+        text: "The `narra.toml` of the fetched version has a `[package]` name that differs from the key in `[dependencies]`.\nFix: use the name of the package as the key, or check the `git` URL.",
+    },
+    Explanation {
+        code: "E0454",
+        text: "Only the root `narra.toml` of a build may replace repositories with `[overrides]`. A dependency or a workspace member cannot.\nFix: move the entries to the `narra.toml` of the root.",
+    },
+    Explanation {
+        code: "E0455",
+        text: "An entry of `[overrides]` names a package that no package in the build requires.\nFix: delete the entry, or correct its name.",
+    },
+    Explanation {
+        code: "E0456",
+        text: "The version that an override names has no tag in the repository of the override.\nFix: change the version, or tag it in that repository.",
+    },
+    Explanation {
+        code: "E0457",
+        text: "The fetched version has no `narra.toml` where the package should be, so it is not a Narra package.\nFix: check the `git` URL and the `version` of the dependency.",
+    },
+    Explanation {
+        code: "E0458",
+        text: "`narrac` could not read or write `narra.toml` or `narra.lock`. The message gives the path and the system error.\nFix: check that the file exists and that you may read and write it.",
+    },
+    Explanation {
+        code: "E0459",
+        text: "Two packages in the build require versions of a package with C sources on different compatibility lines. A build can hold two lines of a Narra package, but the C files of a package compile and link once, so a package with `[c]` tables has one version in a build. The line is the major version from 1.0.0 up, `0.MINOR` below it, and the whole version for `0.0.PATCH`.\nFix: update the package that requires the older line, or force one version with `[overrides]` in the root manifest.",
+    },
+    Explanation {
+        code: "E0460",
+        text: "`narra.lock` names a version that is not in the cache. Tools that read the cache without fetching, such as `narrac lsp`, report this.\nFix: run `narrac build` to fetch it.",
+    },
+    Explanation {
+        code: "E0461",
+        text: "A dependency has no matching entry in `narra.lock`, often after `[dependencies]` changed. Tools that do not fetch, such as `narrac lsp`, report this.\nFix: run `narrac build` to update the lock.",
+    },
+    Explanation {
+        code: "E0462",
+        text: "A dependency must hold Narra code, at least one `.nra` file under `src/`.\nFix: check the `git` URL and the `version` of the dependency.",
+    },
+    Explanation {
+        code: "E0463",
+        text: "A package may import only itself, `std` and the packages in its own `[dependencies]`. A package that another dependency brings in does not count.\nFix: add the package to `[dependencies]` of the importing package.",
+    },
+    Explanation {
+        code: "E0464",
+        text: "An import path starts with a package name and has no `@`. When a build holds two compatibility lines of one package, diagnostics name them `name@line`, but code always imports the plain name, and the `version` in `[dependencies]` picks the line.\nFix: drop the `@` and the line from the import path.",
+    },
+    Explanation {
+        code: "E0470",
+        text: "A key of `[exports]` is the import path that other packages write. It must be the package name, or start with the package name and `/`.\nFix: in package `json`, `\"stream\" = \"src/stream.nra\"` becomes `\"json/stream\" = \"src/stream.nra\"`.",
+    },
+    Explanation {
+        code: "E0471",
+        text: "A value of `[exports]` is the module file, a string that starts with `src/` and ends with `.nra`. The file must exist.\nFix: write the path of an existing module, such as `\"src/index.nra\"`.",
+    },
+    Explanation {
+        code: "E0472",
+        text: "Two keys of `[exports]` are the same import path.\nFix: delete or rename one of them.",
+    },
+    Explanation {
+        code: "E0473",
+        text: "The package has an `[exports]` table, so other packages may import only the paths it lists. The message shows them.\nFix: import one of the listed paths, or add the module to `[exports]` of that package.",
+    },
+    Explanation {
+        code: "E0474",
+        text: "Modules under `std/internal/` and `std/ext/` are parts of the standard library that only the library itself imports. The message lists the modules you can import.\nFix: import one of those modules instead.",
+    },
+    Explanation {
+        code: "E0475",
+        text: "A `.nra` file or folder under `src/` is a symbolic link whose real path is outside the package's `src/` folder. The compiler reads module sources from inside the package only.\nFix: copy the file into `src/`, or remove the link. A link that does not resolve is the same error.",
+    },
+    Explanation {
+        code: "E0480",
+        text: "`[workspace]` takes one key, `members`, an array of folders relative to the root. `*` may stand for one whole folder name, and `..` is not allowed.\nExample: `members = [\"packages/*\", \"tools/lint\"]`.",
+    },
+    Explanation {
+        code: "E0481",
+        text: "Each member folder needs a `narra.toml` with a `[package]` table. A member cannot have a `[workspace]` of its own.\nFix: add the `narra.toml`, remove the inner `[workspace]`, or remove the folder from `members`.",
+    },
+    Explanation {
+        code: "E0482",
+        text: "Members are known by the name in their `[package]` table, and two members have the same name.\nFix: rename one of the packages.",
+    },
+    Explanation {
+        code: "E0483",
+        text: "`workspace = true` names a member of the same workspace, so it takes no other key and no value but `true`. `[overrides]` takes `git` and `version` only.\nFix: write `core = { workspace = true }`, or `git` and `version` for an override.",
+    },
+    Explanation {
+        code: "E0484",
+        text: "`workspace = true` must name a member of the workspace that holds this package. Here no member has that name, or the package is not in a workspace.\nFix: correct the name, add the folder to `members`, or depend on the package with `git` and `version`.",
+    },
+    Explanation {
+        code: "E0485",
+        text: "A workspace keeps one `narra.lock`, at its root, and a member has a lock file of its own.\nFix: delete the `narra.lock` of the member.",
+    },
+    Explanation {
+        code: "E0486",
+        text: "The fetched repository is a workspace, and no package in it has the name asked for.\nFix: check the name and the `git` URL of the dependency.",
+    },
+    Explanation {
+        code: "E0487",
+        text: "A fetched package depends on another member of its own workspace with `workspace = true`. That member has no `version` in its `narra.toml`, or the repository has no tag for its version.\nFix: the problem is in the repository of the dependency. Use another version, or ask its authors to set and tag the version.",
+    },
+    Explanation {
+        code: "E0488",
+        text: "Two members of the workspace have a `[[binary]]` with the same name, so a build of both would write two executables with one name.\nFix: rename one of the binaries.",
+    },
+    Explanation {
+        code: "E0489",
+        text: "`-dependents` and `-dependencies` start from one member, so they need the folder of a member. The path given is not a member, or it is the workspace root, which already covers every member.\nFix: pass the folder of a member.",
+    },
+    Explanation {
+        code: "E0490",
+        text: "Members depend on each other in a cycle through `workspace = true`, so no member can be built first.\nFix: move the code they share into a member that the others depend on.",
+    },
+    Explanation {
+        code: "E0500",
+        text: "A trait has the name of another trait or a type of this module, or of an imported trait.\nFix: rename one of them.",
+    },
+    Explanation {
+        code: "E0501",
+        text: "A trait appears twice in the `implements` list of a type.\nFix: delete the second one.",
+    },
+    Explanation {
+        code: "E0503",
+        text: "Only Equatable, Hashable, Ordered, Show and Shape can be derived. The compiler writes them from the fields. Any other trait needs its functions written by hand.\nFix: move the trait from `derives` to `implements` and write an `implement T for A` block.",
+    },
+    Explanation {
+        code: "E0504",
+        text: "A trait appears twice in the `derives` list of a type.\nFix: delete the second one.",
+    },
+    Explanation {
+        code: "E0505",
+        text: "No trait with this name is visible here. It is not a standard trait, not declared in this module and not imported.\nFix: correct the name, or import the trait from its module.",
+    },
+    Explanation {
+        code: "E0506",
+        text: "A trait appears twice in the constraint of one type parameter, as in `<T: Show & Show>`.\nFix: delete the second one.",
+    },
+    Explanation {
+        code: "E0507",
+        text: "`implements T` in a declaration needs an `implement T for A` block in the same module, and the block is missing.\nFix: write the block. For Equatable, Hashable, Ordered, Show and Shape, `derives T` also works.",
+    },
+    Explanation {
+        code: "E0508",
+        text: "A type gets each trait one way, derived from its fields or written in an `implement` block.\nFix: remove the trait from `derives`, or delete the `implement` block.",
+    },
+    Explanation {
+        code: "E0509",
+        text: "A derived trait applies the trait to each field, so every field type must implement it. A function type does not implement Equatable, for example.\nFix: change the field type, write an `implement` block, or remove the trait from `derives`.",
+    },
+    Explanation {
+        code: "E0510",
+        text: "A function declared in a trait cannot have type parameters of its own. This compiler does not support them there.\nFix: remove the type parameters and use concrete types.",
+    },
+    Explanation {
+        code: "E0511",
+        text: "A trait declares each function name once.\nFix: rename or delete one of the two functions.",
+    },
+    Explanation {
+        code: "E0512",
+        text: "A call such as `T.f(x)` picks the implementation from the type that `Self` stands for. A trait function that does not mention `Self` gives the call nothing to pick with.\nFix: use `Self` in a parameter or the result, as in `function f(x: Self): int`.",
+    },
+    Explanation {
+        code: "E0513",
+        text: "An `implement` block must be in the module that declares the type. A type of another module, or a built-in type such as `string`, cannot get one here.\nFix: wrap the value in a struct of this module and implement the trait for that struct.\nExample: `struct Name implements T { text: string }`.",
+    },
+    Explanation {
+        code: "E0515",
+        text: "An `implement T for A` block needs `implements T` in the declaration of `A`.\nFix: add `implements T` to the declaration, as in `struct A implements T { ... }`.",
+    },
+    Explanation {
+        code: "E0516",
+        text: "A type has one `implement` block for each trait.\nFix: merge the two blocks into one.",
+    },
+    Explanation {
+        code: "E0517",
+        text: "A function in an `implement` block cannot have type parameters of its own. This compiler does not support them there.\nFix: remove the type parameters and use concrete types.",
+    },
+    Explanation {
+        code: "E0518",
+        text: "An `implement` block or a call `T.name(...)` names a function that the trait does not declare.\nFix: correct the name, or add the function to the trait.",
+    },
+    Explanation {
+        code: "E0519",
+        text: "An `implement` block defines each function of the trait once.\nFix: delete one of the two definitions.",
+    },
+    Explanation {
+        code: "E0520",
+        text: "Each function of an `implement` block has the signature of the trait function, with `Self` replaced by the type. The message shows the signature it must have.\nFix: change the parameters or the result to match.",
+    },
+    Explanation {
+        code: "E0521",
+        text: "An `implement` block must define every function that the trait declares.\nFix: add the missing function.",
+    },
+    Explanation {
+        code: "E0522",
+        text: "A call `T.f(...)` picks the implementation from the type that `Self` stands for. The arguments here do not show that type, for example an empty array literal.\nFix: give the argument a type, or name the type as in `T.f<A>(...)`.",
+    },
+    Explanation {
+        code: "E0523",
+        text: "Inside a generic function, a type parameter implements a trait only when its declaration says so.\nFix: `function g<X>(x: X)` becomes `function g<X: T>(x: X)`.",
+    },
+    Explanation {
+        code: "E0524",
+        text: "The type of the value does not implement the trait that the call needs.\nFix: implement the trait for the type, or pass a value of a type that implements it. A standard trait can be derived with `derives`.",
+    },
+    Explanation {
+        code: "E0525",
+        text: "The generic function requires this type parameter to implement a trait, and the type passed for it does not.\nFix: implement the trait for that type, or call the function with a type that implements it.",
+    },
+    Explanation {
+        code: "E0526",
+        text: "Functions cannot be compared, so a value that holds a function has no `==`.\nFix: compare the fields that are not functions.",
+    },
+    Explanation {
+        code: "E0527",
+        text: "`==` on a value of a type parameter needs the parameter to be Equatable.\nFix: `<T>` becomes `<T: Equatable>`.",
+    },
+    Explanation {
+        code: "E0528",
+        text: "This type has no `==`. A struct or enum is Equatable when all its fields are, but a Map, a Range, a Generator and a Dynamic value are not.\nFix: compare the parts by hand, for example the entries of a Map.",
+    },
+    Explanation {
+        code: "E0529",
+        text: "No parameter of this trait function mentions Self, so the call alone cannot tell which implementation to use.\nFix: name the type: `Shape.fromValue<User>(value)`.",
+    },
+    Explanation {
+        code: "E0530",
+        text: "Shape converts a type to and from a Value tree. The compiler provides it for bool, int, f64, char, string, Array<T>, Map<string, V>, Option<T> and tuples of two to four items whose contents implement it. A struct or enum needs an `implement Shape` block. A Map with keys other than string, a function and a sized integer have no Value form.\nFix: use a Map<string, V>, or wrap the type in a struct that implements Shape.",
+    },
+    Explanation {
+        code: "E0531",
+        text: "`derives Shape` writes toValue and fromValue from the fields, so every field type must implement Shape itself.\nFix: give the field a type that implements Shape, or write an `implement Shape` block for the type instead of deriving it.",
+    },
+    Explanation {
+        code: "E0532",
+        text: "A derived Shape writes an enum value as a Record whose \"type\" entry names the constructor. A constructor field named type would take the same key.\nFix: rename the field, or write an `implement Shape` block for the enum.",
+    },
+    Explanation {
+        code: "E0533",
+        text: "Other modules cannot build an opaque struct or read its fields, and a derived Shape does both, so only the struct's own module may use it.\nFix: convert the value in the declaring module, or write an `implement Shape` block that keeps the struct's rules.",
+    },
+    Explanation {
+        code: "E0600",
+        text: "`escaping` applies only to a parameter with a function type.\nFix: remove `escaping`.",
+    },
+    Explanation {
+        code: "E0601",
+        text: "A function parameter that is not `escaping` can only be called, or passed on to a function parameter that is not escaping. It cannot be stored, returned or captured, because the function it holds may be gone after the call.\nFix: declare it as `escaping rule: (x: int) => int`.",
+    },
+    Explanation {
+        code: "E0602",
+        text: "A closure can outlive the call, so it cannot capture a function parameter that is not `escaping`.\nFix: declare the parameter as `escaping`.",
+    },
+    Explanation {
+        code: "E0605",
+        text: "A function with a `mutable` parameter changes its argument in place, and a function value cannot take `mutable` arguments.\nFix: call the function directly, or write a version that returns the new value.",
+    },
+    Explanation {
+        code: "E0606",
+        text: "Only a function can be called, and this name holds a value that is not a function. When the `<` after the name is a comparison, it was read as the start of type arguments.\nFix: remove the call, or put the comparison in parentheses, as in `(a < b)`.",
+    },
+    Explanation {
+        code: "E0607",
+        text: "This expression is not a function, so it cannot be called.\nFix: call a function, or a value whose type is a function type.",
+    },
+    Explanation {
+        code: "E0608",
+        text: "A function value cannot take `mutable` arguments.\nFix: remove `mutable` from the argument.",
+    },
+    Explanation {
+        code: "E0609",
+        text: "A `mutable` argument could change or free the variable that holds the function being called, while the call runs.\nFix: make the two steps separate statements, as in `const n = change(mutable h)` followed by `h.f(n)`.",
+    },
+    Explanation {
+        code: "E0610",
+        text: "An arrow function passed where a function type is expected takes as many parameters as that type.\nFix: add or remove parameters to match.",
+    },
+    Explanation {
+        code: "E0611",
+        text: "An arrow function takes its parameter types from the function type it is passed to. With no expected type, each parameter needs a written type.\nFix: `(x) => x + 1` becomes `(x: int) => x + 1`.",
+    },
+    Explanation {
+        code: "E0612",
+        text: "A closure can capture a `let` variable only when it is passed straight to a function parameter that is not escaping. A stored or returned closure may run after the variable is gone.\nFix: capture a `const` copy of the value, or keep the changing value in a `Cell` from `std/cell`.",
+    },
+    Explanation {
+        code: "E0613",
+        text: "A closure can capture a `mutable` parameter only when it is passed straight to a function parameter that is not escaping. The same holds for a loop element changed in place.\nFix: copy the value first with `copy(name)` and capture the copy.",
+    },
+    Explanation {
+        code: "E0614",
+        text: "A closure passed to this call assigns the variable while the call runs. The other arguments are passed by reference, so the function could read the variable while the closure changes it.\nFix: read the variable into a `const` before the call and pass that.",
+    },
+    Explanation {
+        code: "E0615",
+        text: "A generator runs its body each time it is resumed, after the call that created it has returned. So a function parameter of a generator must be `escaping`.\nFix: `function* g(f: () => int)` becomes `function* g(escaping f: () => int)`.",
+    },
+    Explanation {
+        code: "E0700",
+        text: "In a pattern, a name that starts with a capital letter is a constructor, and a lowercase name binds the value. The value here has no constructor with this name.\nFix: write the binding in lowercase, or match a value of the enum that has this constructor.",
+    },
+    Explanation {
+        code: "E0701",
+        text: "A pattern binds each name once.\nFix: rename one of them, or write `_` for a value you do not need.",
+    },
+    Explanation {
+        code: "E0702",
+        text: "A constructor pattern such as `Shape.Circle(r)` matches an enum value, and the value here is not an enum.\nFix: match the value with a pattern of its own type.",
+    },
+    Explanation {
+        code: "E0703",
+        text: "The constructor belongs to another enum than the type of the value.\nFix: use a constructor of the value's enum.",
+    },
+    Explanation {
+        code: "E0704",
+        text: "A constructor pattern lists one pattern for each field of the constructor.\nFix: add or remove patterns. Write `_` for a field you do not need.",
+    },
+    Explanation {
+        code: "E0705",
+        text: "A struct pattern such as `{ name, quantity }` matches a struct value, and the value here is not a struct.\nFix: match the value with a pattern of its own type.",
+    },
+    Explanation {
+        code: "E0706",
+        text: "A struct pattern lists each field once.\nFix: delete the second one.",
+    },
+    Explanation {
+        code: "E0707",
+        text: "A tuple pattern such as `#[a, b]` matches a tuple value, and the value here is not a tuple.\nFix: match the value with a pattern of its own type.",
+    },
+    Explanation {
+        code: "E0708",
+        text: "A tuple pattern lists one pattern for each element of the tuple.\nFix: add or remove patterns. Write `_` for an element you do not need.",
+    },
+    Explanation {
+        code: "E0709",
+        text: "A literal pattern such as `1` or `\"add\"` matches a number, `bool`, `char` or `string` value.\nFix: match the value with a pattern of its own type.",
+    },
+    Explanation {
+        code: "E0710",
+        text: "A name bound by `x is Some(v)` can be used only where the test is known to have passed. The test must be the whole condition of an `if` or of `? :`.\nFix: write `if (x is Some(v)) { ... }` or `x is Some(v) ? v : 0`, or use `match`.",
+    },
+    Explanation {
+        code: "E0711",
+        text: "The value after `match` is an expression with no value, such as a call to a function that returns nothing.\nFix: match a value.",
+    },
+    Explanation {
+        code: "E0713",
+        text: "A `match` must handle every value of its subject, and the arms do not cover every value of this type, for example every `int`.\nFix: add a `_` arm.",
+    },
+    Explanation {
+        code: "E0714",
+        text: "A `match` must handle every value of its subject. The arms miss the cases in the message.\nFix: add arms for them, or a `_` arm.",
+    },
+    Explanation {
+        code: "E0715",
+        text: "A destructuring declaration such as `const [a] = xs` has no other branch, so its pattern must match every value of the type. This pattern can fail, for example on an array of another length.\nFix: use `match`, or test with `if (xs is [a]) { ... }`.",
+    },
+    Explanation {
+        code: "E0716",
+        text: "The spread `...value` in a struct literal copies the fields of a struct, and the value here is not a struct.\nFix: spread a struct value, or write the fields one by one.",
+    },
+    Explanation {
+        code: "E0717",
+        text: "The spread in a struct literal must have the type of the literal.\nFix: spread a value of the literal's type, or write the fields one by one.",
+    },
+    Explanation {
+        code: "E0718",
+        text: "A tuple type has at least two element types. For one value, use its type directly.\nFix: `#[int]` becomes `int`.",
+    },
+    Explanation {
+        code: "E0719",
+        text: "A tuple has at least two elements. For one value, use the value directly.\nFix: `#[x]` becomes `x`.",
+    },
+    Explanation {
+        code: "E0720",
+        text: "An opaque struct hides its fields from other modules, so a struct pattern cannot read them there.\nFix: read the value with the functions that its module exports.",
+    },
+    Explanation {
+        code: "E0722",
+        text: "`...` in an array pattern matches the elements left at the end, so it comes last and once.\nFix: match the start, as in `[first, ...rest]`, and read later elements by index.",
+    },
+    Explanation {
+        code: "E0723",
+        text: "A FixedArray has a known length, and the pattern matches another number of elements. When the length is a constant parameter, only `[..._]` matches every value.\nFix: list one pattern for each element, use `match` or `is` to test the length, or end the pattern with `..._`.",
+    },
+    Explanation {
+        code: "E0724",
+        text: "The rest of a FixedArray pattern would have the length N minus the elements before it, so it cannot get a name.\nFix: write `..._` and read the elements by index.",
+    },
+    Explanation {
+        code: "E0726",
+        text: "An array pattern such as `[first, ...rest]` matches an Array or FixedArray value, and the value here is neither.\nFix: match the value with a pattern of its own type.",
+    },
+    Explanation {
+        code: "E0727",
+        text: "Checking that a `match` covers every value and that no arm is unreachable takes work that grows with the number of arms and columns, mostly when many columns hold `_`. This match goes past the work limit.\nFix: split the match into smaller matches, or match on fewer values at once.",
+    },
+    Explanation {
+        code: "E0800",
+        text: "An exported function declares its effects with `uses`, and so does a private function that writes a `uses` list. The body has an effect that the list leaves out. The message names the call that causes it. An implementation of a trait function may use only the effects that the trait function declares.\nFix: add the effect, as in `uses io`. For an implementation, add it to the trait function.",
+    },
+    Explanation {
+        code: "E0801",
+        text: "The effects are `alloc`, `io` and `unsafe`. Any other name in a `uses` list must be an effect variable declared with the type parameters, as in `<effect E>`.\nFix: correct the name, or declare the variable.",
+    },
+    Explanation {
+        code: "E0802",
+        text: "An effect variable stands for the effects of a function the caller passes in. It must appear in the `uses` of a parameter's function type.\nExample: `function each<effect E>(xs: Array<int>, visit: (x: int) => void uses E) uses E`.",
+    },
+    Explanation {
+        code: "E0803",
+        text: "A parameter whose function type has no `uses` accepts only functions without effects. The argument has the effects in the message.\nFix: add them to the parameter type, as in `uses io`. Or use an effect variable: `<effect E>` on the function, and `uses E` on the parameter type and the function.",
+    },
+    Explanation {
+        code: "E0900",
+        text: "A map compares and hashes its keys by value. Floats, void, functions, maps, ranges, generators, pointers, Dynamic values and Cells cannot be keys, and neither can a struct, tuple or enum that holds one. A type that implements only one of Equatable and Hashable cannot be a key either.\nFix: key the map by a type that can be hashed, such as an int, a string or a struct of them.",
+    },
+    Explanation {
+        code: "E0901",
+        text: "An empty `Map {}` has no entries to take the key and value types from.\nFix: annotate the target, as in `const ages: Map<string, int> = Map {}`.",
+    },
+    Explanation {
+        code: "E0902",
+        text: "This std/map function takes a map as this argument, and the value passed is not one.\nFix: pass a `Map<K, V>`.",
+    },
+    Explanation {
+        code: "E0903",
+        text: "`Maps.remove` and `Maps.update` change the map they are given, so the call marks it `mutable`.\nFix: `Maps.remove(ages, key)` becomes `Maps.remove(mutable ages, key)`.",
+    },
+    Explanation {
+        code: "E0904",
+        text: "`Arrays.length`, `Arrays.values` and `Arrays.entries` take an array, and the value passed is not one.\nFix: pass an `Array<T>`.",
+    },
+    Explanation {
+        code: "E0905",
+        text: "`Arrays.push` and `Arrays.truncate` change the array they are given, so the call marks it `mutable`.\nFix: `Arrays.push(items, 3)` becomes `Arrays.push(mutable items, 3)`.",
+    },
+    Explanation {
+        code: "E0906",
+        text: "The first argument of `Arrays.push` or `Arrays.truncate` is the array to change, and the value passed is not an array.\nFix: pass an `Array<T>`, marked `mutable`.",
+    },
+    Explanation {
+        code: "E0907",
+        text: "The functions of std/test, such as `Test.eq`, are assertions for test blocks. A call outside a `test` block is an error. The import itself may stay in a file that is also built as a program.\nFix: move the call into a `test \"name\" { ... }` block.",
+    },
+    Explanation {
+        code: "E0908",
+        text: "`Array`, `Map`, `Box`, `Option`, `Range` and `Result` are types, not modules. Their functions live in a std module that must be imported.\nFix: add `import * as Arrays from \"std/array\"` and call `Arrays.length(items)`. `narrac apply-fix` adds the import.",
+    },
+    Explanation {
+        code: "E0910",
+        text: "The std/result functions, such as `Results.map` and `Results.withDefault`, take a `Result<T, E>` as their first argument, and the value passed is not one.\nFix: pass a Result.",
+    },
+    Explanation {
+        code: "E0911",
+        text: "This argument of a std/result or std/map function is called as a function, so it must be one.\nFix: pass an arrow function or a function name, as in `Results.map(result, (value: int) => value + 1)`.",
+    },
+    Explanation {
+        code: "E0912",
+        text: "The callback of `Results.andThen` returns the next Result. A callback that returns a plain value fits `Results.map`.\nFix: return a Result from the callback, as in `(value: int): Result<int, string> => Ok(value + 1)`, or call `Results.map`.",
+    },
+    Explanation {
+        code: "E0913",
+        text: "The value the callback returns goes into the result of the call, so a callback that returns nothing has no value to give.\nFix: return a value from the callback.",
+    },
+    Explanation {
+        code: "E0914",
+        text: "A type name is not a module. The std module for this type is already imported, under another name.\nFix: call the function through that import's name, as in `Arrays.length(items)`. `narrac apply-fix` makes the change.",
+    },
+    Explanation {
+        code: "E0915",
+        text: "A `mutable` parameter and a `for (mutable ...)` loop element refer to a value that the caller or the loop owns. Returning one or storing it in another value would keep that reference after the call or loop ends.\nFix: return or store `copy(name)`.",
+    },
+    Explanation {
+        code: "E0916",
+        text: "A labeled `break` or `continue` names a loop around it, and no enclosing loop has this label.\nFix: correct the label, or put it on the loop, as in `outer: for (...)`.",
+    },
+    Explanation {
+        code: "E0917",
+        text: "Each label names one loop, so an inner loop cannot reuse the label of a loop around it.\nFix: give the inner loop another label.",
+    },
+    Explanation {
+        code: "E0918",
+        text: "Only a `for` or `while` loop can carry a label, because only loops are left with `break label` and `continue label`.\nFix: remove the label, or move it to a loop.",
+    },
+    Explanation {
+        code: "E0920",
+        text: "`Arrays.values(items)` and `Arrays.entries(items)` can only be the source of a `for ... of` loop.\nFix: anywhere else, pass `items` itself, as in `Arrays.length(items)`.",
+    },
+    Explanation {
+        code: "E0921",
+        text: "A local whose value is never read is dead code or a mistake. A name that starts with `_` is exempt.\nFix: remove the local, or rename it to `_name` when it is unused on purpose. `narrac apply-fix` renames it.",
+    },
+    Explanation {
+        code: "E0922",
+        text: "A parameter whose value is never read is dead code or a mistake. A name that starts with `_` is exempt.\nFix: remove the parameter, or rename it to `_name` when a function type requires it. `narrac apply-fix` renames it.",
+    },
+    Explanation {
+        code: "E0923",
+        text: "Narra has no classes. Data goes in a struct and behavior in functions of the module.\nFix: `class A {}` becomes `struct A {}`.",
+    },
+    Explanation {
+        code: "E0924",
+        text: "Narra has no interfaces. Use a struct for a data shape and a trait for behavior.\nFix: `interface A {}` becomes `struct A {}`.",
+    },
+    Explanation {
+        code: "E0925",
+        text: "Narra has no `new`. A struct is built with a literal, other values with a function call.\nFix: `new A()` becomes `A {}` when A is a struct without fields.",
+    },
+    Explanation {
+        code: "E0926",
+        text: "Narra has no exceptions. A function that can fail returns `Result<T, E>`; the caller checks it with `is Err` or `match`.",
+    },
+    Explanation {
+        code: "E0927",
+        text: "Narra has no `throw`. Return `Err(value)` from a function that returns a Result.\nFix: `throw \"x\"` becomes `return Err(\"x\")`.",
+    },
+    Explanation {
+        code: "E0928",
+        text: "Narra has no `this`. A function gets the value as a parameter.",
+    },
+    Explanation {
+        code: "E0929",
+        text: "A call that takes a name as `mutable` may change it, so the rest of the same expression cannot read or pass that name.\nFix: read what you need into a local first, then make the call. `narrac apply-fix` does this when it can. It offers no fix when the read is inside the arguments of the call itself, because there the call must change (E0319 reports it).\nExample: `const total = x.n + bump(mutable x)` becomes `const before = x.n` and `const total = before + bump(mutable x)`.",
+    },
+    Explanation {
+        code: "E0930",
+        text: "Narra has no function declarations inside a function. Declare the function at module level as a private function and pass the enclosing values as arguments.\nThere is no automatic fix: moving it changes the meaning when its body reads a name that a local shadows, and breaks helpers that use the enclosing type parameters.\nFor a helper that captures, bind an arrow function: `const helper = (x: int): int => x + offset`.\nExample: `function run() { function add(a: int): int { return a + 1 } }` becomes `function add(a: int): int { return a + 1 }` followed by `function run() { ... }`.",
+    },
+    Explanation {
+        code: "E0931",
+        text: "A block expression gives its value with `return`, so every path through it ends in `return value`. A bare `return` gives no value.\nFix: end each path with `return value`, also after an `if` without an `else`.",
+    },
+    Explanation {
+        code: "E0932",
+        text: "`break` and `continue` cannot jump from a block expression to a loop outside it. A loop inside the block can still be left.\nFix: move the `break` or `continue` out of the block expression, into the loop body.",
+    },
+    Explanation {
+        code: "E0933",
+        text: "A `{ ... }` in value position is a block expression, and it gives its value with `return`. `{ a }` does not build a value from `a`.\nFix: write a struct literal, such as `Point { x: 1 }`, or end the block with `return value`.",
+    },
+    Explanation {
+        code: "E0934",
+        text: "A conditional expression is `cond ? a : b`. It needs the `:` and both values, and its value must be used. A line that starts with `?` or `:` begins a new statement, so a conditional expression that spans lines is wrapped in parentheses.\nFix: write `(cond ? a : b)` across lines, and an `if` statement when no value is used.",
+    },
+    Explanation {
+        code: "E0940",
+        text: "`from` converts only when every value of the source type fits the target type. `u32` to `i32` and `i8` to `u8` can lose a value.\nFix: call `tryFrom`, which returns an Option, or `wrap`, which keeps the low bits, as in `I32.tryFrom(big)`.",
+    },
+    Explanation {
+        code: "E0941",
+        text: "The integer conversion functions, such as `I32.from` and `U8.wrap`, take an integer. `F32.from` and `Float.from` also take the other float type.\nFix: pass an integer. Parse a string into a number first.",
+    },
+    Explanation {
+        code: "E0946",
+        text: "An import that nothing uses is dead code. A name that starts with `_` is exempt.\nFix: remove the import, or the unused name from it. `narrac apply-fix` removes it.",
+    },
+    Explanation {
+        code: "E0947",
+        text: "A private function that nothing calls is dead code. A name that starts with `_` is exempt.\nFix: remove the function, export it, or rename it to `_name`. `narrac apply-fix` renames it.",
+    },
+    Explanation {
+        code: "E0948",
+        text: "`mutable` lets a function change the contents of the caller's value in place. Only a struct, Array, Map, Box, StringBuilder or Generator has such contents. An int, a string or an enum has none.\nFix: take the value as a plain parameter and return the new value.",
+    },
+    Explanation {
+        code: "E0949",
+        text: "A `mutable` parameter lets the function change the fields and elements of the caller's value. It cannot replace the whole value.\nFix: assign the fields one by one, as in `p.x = 0`, or return the new value and let the caller assign it.",
+    },
+    Explanation {
+        code: "E0950",
+        text: "A `const` loop element, a name bound by a pattern and a destructured name each hold a copy. A change to the copy would not reach the original, so it is an error.\nFix: loop with `for (mutable item of items)`, write through the source, as in `items[index].x = 2`, or change a `copy(item)` held in a `let`.",
+    },
+    Explanation {
+        code: "E0951",
+        text: "A closure that is stored, returned or passed to an `escaping` parameter captures a copy of each value. A change it makes would not reach the captured variable, so it is an error.\nFix: pass the arrow function straight to a parameter that is not `escaping`, or keep the changing state in a Cell from std/cell.",
+    },
+    Explanation {
+        code: "E0952",
+        text: "A trait function that takes `mutable Self` changes the value in place. Only a struct, Array, Map, Box, StringBuilder or Generator has contents that change in place, so other types cannot implement the trait.\nFix: implement the trait for a struct that holds the value.",
+    },
+    Explanation {
+        code: "E0954",
+        text: "`for (mutable item of items)` changes the elements of an Array in place. The source must be an Array held in a variable, a field or an element. The index form `#[index, mutable item]` takes `Arrays.entries(items)` as its source, and `Arrays.entries` takes only that form.\nFix: write `for (mutable item of items)`, or `for (const #[index, mutable item] of Arrays.entries(items))`. Store a computed array in a local first.",
+    },
+    Explanation {
+        code: "E0955",
+        text: "`for (mutable ...)` changes the contents of each element. Ints, strings, enums and other plain values have no contents to change in place.\nFix: assign through an index, as in `for (let index = 0; index < Arrays.length(items); index++) { items[index] = items[index] + 1 }`.",
+    },
+    Explanation {
+        code: "E0956",
+        text: "While `for (mutable item of items)` runs, the loop element is the only way to reach the elements of `items`. Any other use of `items` in the body is an error.\nFix: reach the element through the loop element, or write an index loop.",
+    },
+    Explanation {
+        code: "E0957",
+        text: "`for (mutable ...)` is not supported in a `function*` body yet.\nFix: change the elements through an index, as in `items[index].field = value`.",
+    },
+    Explanation {
+        code: "E0958",
+        text: "A `for (mutable item of items)` element can change its fields and elements, but it cannot be replaced whole.\nFix: assign the fields, or write an index loop and assign `items[index] = value`.",
+    },
+    Explanation {
+        code: "E0959",
+        text: "The condition of a `for` loop must be a `bool`. A number or a string is not a condition.\nFix: write a comparison, as in `i < count`.",
+    },
+    Explanation {
+        code: "E0960",
+        text: "The step of a three-part `for` loop changes the counter, so the counter is declared with `let`.\nFix: `for (const i = 0; i < n; i++)` becomes `for (let i = 0; i < n; i++)`.",
+    },
+    Explanation {
+        code: "E0961",
+        text: "The last part of a three-part `for` loop runs after each pass, so it must change something: an assignment, `i++` or a call.\nFix: `i + 1` becomes `i++` or `i += 1`.",
+    },
+    Explanation {
+        code: "E0962",
+        text: "A compound assignment needs a value of the same type as its target, with no conversion. `+=` works on numbers and strings, `-=`, `*=`, `/=` and `%=` on numbers, and the bit and shift operators on integers.\nFix: convert the value to the target's type first, or use the operator the type supports.",
+    },
+    Explanation {
+        code: "E0963",
+        text: "`++` and `--` add or subtract 1 from an integer variable.\nFix: for a float, write `x += 1.0`.",
+    },
+    Explanation {
+        code: "E0964",
+        text: "`+=`, `++` and the other compound assignments are statements. They have no value, so they cannot be part of an expression. There is no prefix `++x`.\nFix: write `x++` on its own line, then use `x`.",
+    },
+    Explanation {
+        code: "E0965",
+        text: "A Cell is shared by identity: every copy reads and writes the same slot. `==` would compare the slots, not the values.\nFix: compare the values, as in `Cells.get(a) == Cells.get(b)`.",
+    },
+    Explanation {
+        code: "E0967",
+        text: "The arm body runs whichever alternative of an or-pattern matched, so every alternative binds the same names.\nFix: bind the name in each alternative, as in `Shape.Circle(size) | Shape.Square(size) => size`, or split them into separate arms.",
+    },
+    Explanation {
+        code: "E0968",
+        text: "A name bound in several alternatives must have the same type in each, so the arm body sees one type.\nFix: split the alternatives into separate arms.",
+    },
+    Explanation {
+        code: "E0969",
+        text: "A function with a result type must end every path with `return value`. The message names a path that can reach the end without one.\nFix: add a `return` on that path, such as an `else` branch or a final `return` after the `if`.",
+    },
+    Explanation {
+        code: "E0970",
+        text: "An arrow function with a result type must end every path with `return value`. The message names a path that can reach the end without one.\nFix: add a `return` on that path, such as an `else` branch or a final `return` after the `if`.",
+    },
+    Explanation {
+        code: "E0971",
+        text: "Binding a struct, Array, Map, FixedArray, Box, StringBuilder or generator to a second bare name would name one value twice. A write through one name would not show in the other.\nFix: use the original name, or `copy(name)` for a value of its own. `narrac apply-fix` adds the copy.",
+    },
+    Explanation {
+        code: "E0972",
+        text: "A type alias is another name for a type, so it cannot contain itself.\nFix: declare an enum for a recursive type.",
+    },
+    Explanation {
+        code: "E0973",
+        text: "A generic type alias takes one type argument for each type parameter it declares.\nFix: give the right number of type arguments, as in `Pair<int>` for `type Pair<T> = Array<T>`.",
+    },
+    Explanation {
+        code: "E0974",
+        text: "An alternative that the earlier arms and alternatives already match never runs. An `is` test and a destructuring take one pattern, not alternatives.\nFix: remove the unreachable alternative. To test several patterns, use `match`.",
+    },
+    Explanation {
+        code: "E0975",
+        text: "`copy` takes one value whose contents can change in place, such as a struct or an Array, and returns a copy of its own. A value that never changes in place, such as an int or a string, needs no copy. `copy` never changes its argument.\nFix: remove the call, or remove `mutable` from the argument. `narrac apply-fix` removes the call.",
+    },
+    Explanation {
+        code: "E0976",
+        text: "A function whose result shares a parameter says so with `from` after the result type, so callers see it in the signature. A result that shares a parameter without the marker, and a `from` that names no parameter, are errors.\nFix: add `from name`, as in `function cells(row: Row): Array<int> from row`, or return `copy(value)`. `narrac apply-fix` does this.",
+    },
+    Explanation {
+        code: "E0977",
+        text: "A function whose result shares a parameter fits a function type only when that type also names the parameter with `from`.\nFix: add `from` to the expected function type, as in `(grid: Grid) => Array<int> from grid`. `narrac apply-fix` adds it.",
+    },
+    Explanation {
+        code: "E0978",
+        text: "While another name that is still used shares a place, a write to that place is an error. The write would copy the value, and the other name would not see the change. Sharing starts where a value is read into a second name and ends after that name's last use.\nFix: write after the last use of the other name, or take `copy(...)` where a separate value is meant.",
+    },
+    Explanation {
+        code: "E0979",
+        text: "Integer `/` and `%` compile only when the divisor is proven not to be zero. It must be a non-zero constant, or a local checked first in the same function.\nFix: check the divisor, as in `if (count != 0) { return total / count }`.",
+    },
+    Explanation {
+        code: "E0980",
+        text: "A shift count must be proven in range. It must be a constant from 0 to the bit width minus 1, or a local checked against both ends first.\nFix: check the count, as in `if (n >= 0 && n < 64) { return 1 << n }`, or use a constant in range.",
+    },
+    Explanation {
+        code: "E0981",
+        text: "`typeof name` takes the type of a declaration, so it cannot name the declaration it is part of, directly or through a cycle.\nFix: write the type out, as in `const count: int = 1`.",
+    },
+    Explanation {
+        code: "E0982",
+        text: "`typeof` takes the type of a value: a const, let, parameter or function. A type or a module is not a value. A generic function, one with effect variables, one with a `mutable` parameter and one with `requires` have no function type to write.\nFix: write the type itself, or name a value.",
+    },
+    Explanation {
+        code: "E0983",
+        text: "An arm that the unguarded arms before it already match never runs, such as an arm after `_` or a repeated constructor.\nFix: remove the arm, or move it before the arm that covers it. `narrac apply-fix` removes it.",
+    },
+    Explanation {
+        code: "E0984",
+        text: "A `requires` condition compares integer parameters with integer constants or with each other, joined by `&&` and `||`. It needs a function body, and a function of an implement block cannot have one, because a call through the trait cannot prove it.\nFix: rewrite the condition in that form, as in `requires index >= 0 && index < 64`.",
+    },
+    Explanation {
+        code: "E0985",
+        text: "Each call of a function with `requires` proves the condition from its arguments. An argument proves it when it is a constant, or a name checked first by an `if`, a `while` or an early return.\nFix: check the argument before the call, as in `if (n >= 0) { return slot(n) }`.",
+    },
+    Explanation {
+        code: "E0986",
+        text: "A function type carries no condition, so a call through a function value could pass an argument that was never proven. A function with `requires` cannot be used as a value.\nFix: call the function directly.",
+    },
+    Explanation {
+        code: "E0987",
+        text: "An `ensures` line is a pattern that every result must match. A comparison such as `>= 0` needs an integer place and an integer constant that fits its type. `ensures` needs a function body and a result, binds no names, and takes no array patterns.\nFix: write `_` for any value and a constant bound, as in `ensures Ok(> 0) | Err(_)`.",
+    },
+    Explanation {
+        code: "E0988",
+        text: "Every returned value is proven against each `ensures` line. A value is proven when it is a constant, a constructor or literal written in place, or a name narrowed by a check. The result of a call is not proven, and neither are the values of `yield*`.\nFix: check the value with an `if` before returning it, and yield each value of a `yield*` after a check.",
+    },
+    Explanation {
+        code: "E0989",
+        text: "std/build describes the target the program is built for, so the host must be one of the supported targets.\nFix: build on a supported host. `narrac targets` lists them.",
+    },
+    Explanation {
+        code: "E0990",
+        text: "The attributes are `@target`, `@trusted`, `@extern` and `@const`. Each is written once, on the lines before a function declaration, and an implement block allows only `@trusted`. `@target` takes `os`, `arch` or both, each a variant of `Os` or `Arch` from std/build.\nFix: use a known attribute in that place, as in `@target(os = Os.Windows)`.",
+    },
+    Explanation {
+        code: "E0991",
+        text: "A `@target` function exists only on its target, so a use must sit where only that target compiles it: inside an `if` on `Build.os` or `Build.arch` that the other targets drop, or inside a `@target` function with the same or a narrower target. An ordinary `if`, a `match` and an early `return` do not count.\n`narrac check` checks the host only; `narrac check --all-targets` checks every supported target.\nExample: `print(linuxName())` becomes `if (Build.os == Os.Linux) { print(linuxName()) }`.",
+    },
+    Explanation {
+        code: "E0992",
+        text: "A constant type parameter is written `const N: int` in the type parameters of a function or a struct. Its kind is `int`; enums, type aliases and other integer kinds do not take one. A type argument is a type, an integer literal or a constant parameter in scope; it never computes.\nExample: `Vector<N + 1>` is rejected; pass the length as its own constant parameter, `function grow<const N: int, const M: int>(vector: Vector<N>): Vector<M>`.",
+    },
+    Explanation {
+        code: "E0993",
+        text: "A constant parameter takes an integer literal or a constant parameter in scope, and a type parameter takes a type; the two do not mix. A local, a type or a top-level constant cannot stand for a constant parameter, and a constant cannot stand for a type.\nExample: `Vector<count>` becomes `Vector<3>`, and `value: N` becomes `value: int` with `N` read in the body.",
+    },
+    Explanation {
+        code: "E0994",
+        text: "Indexing a FixedArray has no runtime check, so every index is proven at compile time. A constant index must be from 0 to N - 1. Any other index must be a plain name that a check puts in that range: an `if` or `while` condition such as `i >= 0 && i < 4`, the condition of `for (let i = 0; i < N; i++)`, or `for (const i of Ranges.upTo(N))`. An assignment to the name ends what the check proved. `FixedArrays.get(values, i)` returns an Option for any index.\nExample: `values[i]` becomes `if (i >= 0 && i < 4) { use(values[i]) }`.",
+    },
+    Explanation {
+        code: "E0995",
+        text: "`FixedArray<T, N>` takes an element type and a length. The length is an integer literal or a constant type parameter, and never negative. One FixedArray value takes at most 1048576 bytes (1 MiB); use an Array for more. A literal builds a FixedArray when the expected type is one, and gives every element.\nExample: `const point: FixedArray<f64, 3> = [1.0, 2.0, 3.0]`.",
+    },
+    Explanation {
+        code: "E0996",
+        text: "A call of a std/ptr function or of a function with the unsafe effect may break memory safety, so it is allowed only inside an `unsafe { ... }` block. The function that holds the block gets the unsafe effect, unless it is marked `@trusted`.\nExample: `const value = Ptr.read(items)` becomes `let value = 0` followed by `unsafe { value = Ptr.read(items) }`.",
+    },
+    Explanation {
+        code: "E0997",
+        text: "`@trusted` states that a function's `unsafe` blocks were checked by hand, and stops the unsafe effect there: callers need no `unsafe` block. A function without an `unsafe` block has nothing to trust, and a `@trusted` function does not declare `uses unsafe`.\nExample: remove `@trusted` from a function that has no `unsafe` block.",
+    },
+    Explanation {
+        code: "E0998",
+        text: "A `Ptr<T>` is a raw pointer with no reference count. It may point at numbers, `bool`, `char`, another `Ptr` and structs whose fields are all such values, because a pointer to a string, array, map, box, enum or closure would bypass reference counting. The std/ptr functions take a `Ptr`; `Ptr.alloc`, `Ptr.null` and `Ptr.cast` take the element type from where the result goes.\nExample: `Ptr<string>` is rejected; `const items: Ptr<int> = Ptr.alloc(4)` works.",
+    },
+    Explanation {
+        code: "E1000",
+        text: "C functions are declared in a block that names their library: `extern { function sqrt(value: f64): f64 } from \"m\"`. A member is a signature with no type parameters, no `uses` and no body; it has the unsafe effect. Only `@extern(\"name\")` may stand before a member. The libraries come from `from`, so `[link]` in narra.toml takes only `search`.\nExample: `[link] libraries = [\"m\"]` is removed; write `from \"m\"` after the extern block.",
+    },
+    Explanation {
+        code: "E1001",
+        text: "A C function is linked by its C name, the member's name or the one `@extern` gives. That name must be a C identifier and must not be one the compiler writes itself: `main`, names starting with `narra_` or `lstr_`, string literal names such as `L1`, and the generated names of the program's functions and types, alone or with a helper's operation before or a suffix after (`release_E_Option_e088c655`).\nExample: `@extern(\"narra_alloc\")` is rejected; call the C function by its own name.",
+    },
+    Explanation {
+        code: "E1002",
+        text: "A C function takes and returns values C can pass: the number types, `bool` and `Ptr<T>`, and may return nothing. Strings, arrays and other counted values have no C form; pass a `Ptr<u8>`, for a string `CStrings.pointer` of a CString.\nExample: `function strlen(text: string): u64` becomes `function strlen(text: Ptr<u8>): u64`.",
+    },
+    Explanation {
+        code: "E1003",
+        text: "`typeof` of a constant needs the constant's type, and a constant without a written type has its type only after its value is checked. In a declaration of the same module (a signature, a field, an alias) that type is not known yet, so write it.\nExample: `const limit = 3` becomes `const limit: int = 3`.",
+    },
+    Explanation {
+        code: "E1004",
+        text: "The compiler tracks a position as a line and a column below 1048576 each. A token past either limit is rejected, since it would share a record with another position. Split the file, or break the long line.",
+    },
+    Explanation {
+        code: "E1010",
+        text: "A tuple element is read with a constant index, `pair[0]`, so the read is a field read and cannot fail. An index that is a `let`, a parameter or any other computed value is rejected, because the element type would depend on it. A top-level `const` works. To read every element, destructure the tuple.\nExample: `pair[count]` becomes `const #[first, second] = pair`.",
+    },
+    Explanation {
+        code: "E1011",
+        text: "A tuple has a fixed number of elements, and a constant index must name one of them, counting from 0. Tuple elements are read-only, so `pair[0] = 2` is E0226.\nExample: for `#[int, string]`, the indexes are 0 and 1; `pair[2]` and `pair[-1]` are rejected.",
+    },
+    Explanation {
+        code: "E1012",
+        text: "A distinct type has the representation of its base type, so a derived trait is the base type's: `distinct type UserId = int derives Show` prints as an int. The derive needs the base type to implement the trait.\nExample: `distinct type Handle = Ptr<int> derives Show` is rejected, since a pointer has no Show; write an `implement Show for Handle` block and list `implements Show`.",
+    },
+    Explanation {
+        code: "E1013",
+        text: "A standard function is a value when its signature is fixed: `Int.toString`, `Str.length`, `Fs.readText`. A function whose types depend on the call (`Arrays.length`, `Maps.size`), one with a `mutable` parameter and one that takes a function argument have no single signature, so they are not values.\nExample: write the arrow function `(items) => Arrays.length(items)` instead of `Arrays.length`.",
+    },
+    Explanation {
+        code: "E1014",
+        text: "`==`, `!=` and map keys on a distinct type compare and hash the base value, so an `implement Equatable` or `implement Hashable` block for it would never run and is rejected. Write the comparison as a function of the declaring module, or wrap the value in a struct.\nExample: `implement Equatable for UserId` is rejected for `distinct type UserId = int`.",
+    },
+    Explanation {
+        code: "E1020",
+        text: "A struct or enum can require traits of its type parameters, as in `struct Labeled<T: Show>`. Every use of the type with arguments must meet them: a written type, a struct literal and an enum constructor. A type parameter of the enclosing function or type meets a constraint only when it declares the same trait; constraints are not implied.\nExample: `function first<T>(pair: Labeled<T>)` is rejected; write `function first<T: Show>(pair: Labeled<T>)`.",
+    },
+    Explanation {
+        code: "E1021",
+        text: "An implement block for a generic struct or enum names the type with the type parameters of its declaration, by the same names and in the same order. The block adds no constraints of its own: the members see the constraints the declaration gives, and the block holds for every instance.\nExample: for `struct Pair<T>`, `implement Show for Pair<int>` and `implement Show for Pair` are rejected; write `implement Show for Pair<T>`.",
+    },
+    Explanation {
+        code: "E1022",
+        text: "`Dynamic<Trait>` holds a value of any type that implements one trait, so its one type argument is a trait name. `Dynamic<int>`, `Dynamic` alone and `Dynamic<Show, Ordered>` are rejected.\nExample: write `Dynamic<Show>`.",
+    },
+    Explanation {
+        code: "E1023",
+        text: "A call through a `Dynamic<Trait>` passes the Dynamic where the trait writes `Self`, and the table of the stored type does the rest. That works only when every function of the trait takes `Self` as its first parameter, once and not inside another type, and mentions `Self` nowhere else, the result included. `Equatable` and `Ordered` take two values, and `Shape.fromValue` returns `Self`.\nExample: `trait Drawable { function draw(value: Self): string }` can be used as `Dynamic<Drawable>`.",
+    },
+    Explanation {
+        code: "E1024",
+        text: "`Dynamic.of(value)` takes the trait from the expected type: an annotation, a parameter type, a field type or a result type. It takes one value and is the only function of `Dynamic`.\nExample: `const item: Dynamic<Show> = Dynamic.of(42)`.",
+    },
+    Explanation {
+        code: "E1025",
+        text: "Every copy of a Dynamic shares one stored value, so a trait function that takes `mutable value: Self` cannot be called through a Dynamic: the change would reach the other copies.\nExample: call the function on the concrete value before wrapping it with `Dynamic.of`.",
+    },
+    Explanation {
+        code: "E1050",
+        text: "The compiler runs an @const function while it compiles and writes the result into the C, so its parameters and result hold only values the compiler can build and write: numbers, bool, char, string, bytes, Array, Map, FixedArray, Option, Result, tuples, and structs, enums and distinct types made of these. A function value, Cell, Ptr, Shared, a generator, a trait-constrained type parameter or an effect parameter has no compile-time value.\nFix: remove @const, or change the signature.",
+    },
+    Explanation {
+        code: "E1051",
+        text: "An @const function runs inside the compiler, where nothing outside it can observe what it does. It may allocate, and nothing else: no io and no unsafe code.\nFix: move the effect out of the function, or remove @const.",
+    },
+    Explanation {
+        code: "E1052",
+        text: "An @const function calls other @const functions, constructors and the std functions of std/string, std/array, std/map, std/int, std/float, std/range, std/char, std/option, std/result, std/regex, std/math, std/bytes, std/fixedarray, std/f32 and the sized number modules that take no function. It cannot use an arrow function, call through a function value or run a user implement block (through ==, a map key or a direct call).\nFix: mark the called function @const, compute the value another way, or remove @const.",
+    },
+    Explanation {
+        code: "E1053",
+        text: "The compiler computes a constant that calls an @const function while it compiles. A panic, a failed assert, an index out of range or a std function that would panic stops the computation, and the error shows the chain of calls from the constant to where it stopped.\nFix: change the arguments or the function so it does not panic.",
+    },
+    Explanation {
+        code: "E1054",
+        text: "A constant may take 10 million evaluation steps (one per expression, statement and loop turn, plus one per 8 bytes or elements a std call goes through), so a mistake such as an endless loop cannot hang the compiler.\nFix: compute a table this large at run time in a function, or generate a source file; for Regexes.checked, compile the pattern at run time with Regexes.compile.",
+    },
+    Explanation {
+        code: "E1055",
+        text: "The values a constant builds while it is computed may take 64 MiB, counted as 8 bytes per number, element, field and entry, string lengths rounded up to 8, and 16 per array and map; `copy(...)` and storing a value read from a place count its outer level again. A std call whose result would pass the limit is stopped before it runs.\nFix: compute a table this large at run time in a function, or generate a source file; for Regexes.checked, compile the pattern at run time with Regexes.compile.",
+    },
+    Explanation {
+        code: "E1056",
+        text: "A constant may make 1000 nested calls while it is computed, nest calls, blocks, loops and expressions 5000 deep, and build values nested 1000 levels deep, which keeps the compiler stack safe. A function that calls itself as its last step (`return f(...)`) runs as a loop and does not count.\nFix: write the recursion as a loop or as a tail call.",
+    },
+    Explanation {
+        code: "E1057",
+        text: "An @const function may read top-level constants. A constant whose computation reads the constant itself has no value to start from.\nFix: break the cycle, for example by passing the value as an argument.",
+    },
+    Explanation {
+        code: "E1100",
+        text: "`await` waits for a task, so it can stand only where the body is itself a task: an async function, an async arrow or an async block. A `function*` body and an arrow that is not async are bodies of their own, also inside an async body.\nFix: make the function or arrow async, or pass the handle on and await it in an async body.",
+    },
+    Explanation {
+        code: "E1102",
+        text: "`await` takes the handle of a task, an Async<T>, and gives its value.\nFix: await the call that returns the handle, or use the value without await.",
+    },
+    Explanation {
+        code: "E1103",
+        text: "A call of an async function, an async arrow or an `async { ... }` block starts a task and gives its handle. A handle that nobody uses hides a task that keeps running; `const _ =` does not let it go.\nFix: await the handle, keep it in a name, pass it on, or call Async.detach(handle) to let the task run with nobody waiting.",
+    },
+    Explanation {
+        code: "E1104",
+        text: "A task outlives the call that starts it, so it cannot keep a pointer into the caller's variable.\nFix: take the value as a plain parameter and return the new value from the task.",
+    },
+    Explanation {
+        code: "E1105",
+        text: "A `for (mutable ...)` loop holds a pointer to the element it changes, which cannot be kept in a task frame across an await. `for await (mutable ...)` is rejected too: the values of a stream are not elements of a place.\nFix: change the elements through an index; read a stream with `for await (const x of stream)`.",
+    },
+    Explanation {
+        code: "E1106",
+        text: "A handle is an identity type: copies share one task, so == and a map key would compare tasks, not values.\nFix: await the handles and compare or key by the values.",
+    },
+    Explanation {
+        code: "E1108",
+        text: "`async` starts an async function, an async arrow or an async block.\nFix: write `async function`, `async (x) => ...` or `async { ... }`.",
+    },
+    Explanation {
+        code: "E1109",
+        text: "Async<T> takes the type of the task's value as its one type argument.\nFix: write Async<T>, with Async<void> for a task that gives no value.",
+    },
+    Explanation {
+        code: "E1110",
+        text: "An async arrow or block copies what it captures when its task starts, so a `let`, a `mutable` parameter or a captured value it changes would no longer be shared with the code around it.\nFix: keep state that changes in a Cell from std/cell, or pass the value in and return the new one.",
+    },
+    Explanation {
+        code: "E1111",
+        text: "An async function keeps its parameters in its task, which outlives the call, so a function parameter must be one that may be stored.\nFix: declare the parameter as `escaping`.",
+    },
+    Explanation {
+        code: "E1112",
+        text: "An `async function*` produces a stream of values that may wait between them, read with `Async.next` or `for await`. Its result names that stream, with the effects of the body on it.\nFix: write the result as `AsyncGenerator<T>`, as in `async function* lines(): AsyncGenerator<string> uses io`.",
+    },
+    Explanation {
+        code: "E1113",
+        text: "An AsyncGenerator<T> body may wait between its values, so only an async generator can return one from its own body. A plain or async function may still return a stream it got elsewhere.\nFix: write `async function*`, or return a Generator<T>.",
+    },
+    Explanation {
+        code: "E1114",
+        text: "AsyncGenerator<T> takes the type of the values the stream yields as its one type argument.\nFix: write AsyncGenerator<T>.",
+    },
+    Explanation {
+        code: "E1115",
+        text: "An async generator yields values to its readers and gets nothing back: there is no async coroutine.\nFix: write `yield value` as a statement, and pass input to the stream through its arguments or a Cell.",
+    },
+    Explanation {
+        code: "E1116",
+        text: "`yield*` in an async generator passes on every value of another AsyncGenerator<T> with the same T, one per step of the outer stream.\nFix: delegate to an AsyncGenerator<T>; for a Generator<T>, write `for (const x of g) { yield x }`.",
+    },
+    Explanation {
+        code: "E1122",
+        text: "`for await` waits for each value of a stream, so it can stand only where the body is itself a task: an async function, an async arrow, an async block or an async generator. A `function*` body and an arrow that is not async are bodies of their own, also inside an async body.\nFix: make the function or arrow async, or read the stream with Async.next in an async body.",
+    },
+    Explanation {
+        code: "E1123",
+        text: "`for await` reads an AsyncGenerator<T>, the stream an `async function*` gives, one step at a time.\nFix: for a Generator<T> or an array, write `for (const x of items)`, which works in an async body; for an Array<Async<T>>, loop over the handles and `await` each one.",
+    },
+    Explanation {
+        code: "E1124",
+        text: "The values of an AsyncGenerator<T> may wait, so a plain `for ... of` cannot read them.\nFix: write `for await (const x of stream)` in an async body, or read one step with `await Async.next(stream)`.",
+    },
+    Explanation {
+        code: "E1150",
+        text: "An Async<void> handle binds the type parameter of its Async<T> to void. A generic function whose signature also uses that parameter as a value, such as Async.peek (Option<T>), Async.all (Array<T>) or Async.race (Option<T>), would need a void value, which does not exist.\nFix: await the handles one by one, or give the task a value, such as a bool.",
+    },
+    Explanation {
+        code: "E1190",
+        text: "A value that crosses to another thread (a capture or the result of a thread function, the items of Parallel.map) must be Sendable. Sendable is automatic: a type is Sendable when nothing in it, at any depth, is a function, a Dynamic, a Ptr, a Cell, an Async, a generator or coroutine, a Scope, a Thread or a socket handle. These hold state that one thread changes in place without a lock.\nFix: share changing state through Shared from std/shared, send plain data, and declare a type parameter that crosses as <T: Sendable>.",
+    },
+    Explanation {
+        code: "E1191",
+        text: "A Scope joins its threads when its Thread.scope returns, so it must not outlive that call. It can be passed to functions, but not stored in a field, element, tuple or constructor, returned, captured by an escaping closure such as a thread function, or kept in the frame of a generator, coroutine, stream or task (a parameter or a capture), which can run after Thread.scope returns.\nFix: pass the Scope as a parameter to the function that starts threads, or open a new Thread.scope where it is needed.",
+    },
+    Explanation {
+        code: "E1192",
+        text: "Thread.start calls its function and keeps what it returns. An async function returns an Async handle, which belongs to the event loop of the thread that made it. Thread.startAsync runs the task on the new thread's own event loop and keeps the value the task gives.\nFix: write `Thread.startAsync(scope, async () => work())`, or pass a plain function to Thread.start.",
+    },
+    Explanation {
+        code: "E1193",
+        text: "The checker must see what a thread function captures, and a function value does not show its captures in its type. So the function passed to Thread.start or Parallel.map is an arrow function written at the call or the name of a top-level function.\nFix: write the arrow at the call, as in `Thread.start(scope, () => work(input))`.",
+    },
+    Explanation {
+        code: "E1194",
+        text: "Sendable is only automatic: the compiler implements it for every type whose parts can cross a thread, so a type cannot list, derive or implement it.\nFix: remove the `implement Sendable`, `implements Sendable` or `derives Sendable`.",
+    },
+    Explanation {
+        code: "E1195",
+        text: "A Thread, a Scope, a Sender, a Receiver, a Shared or an Atomic is a handle shared by identity, so `==`, `!=` and map keys on it are errors, as for a Cell and an Async.\nFix: compare the values the handles give, for example the results of Thread.join or Shared.get.",
+    },
+    Explanation {
+        code: "E1200",
+        text: "A template right after a name is a tagged template: `tag`a${x}b`` calls `tag([\"a\", \"b\"], [x])`. Only a name or a dotted name can be the tag, so the function called is named where it is used.\nFix: put the tag in a constant first (`const tag = make()`, then `tag`...``), or write a space-free name before the template.",
+    },
+    Explanation {
+        code: "E1201",
+        text: "A tag is a function of two parameters: the parts, `Array<string>` (escapes decoded) or `Template.Raw` from std/template (the source text), and the values, `Array<T>`. Neither parameter can be `mutable`.\nFix: give the tag that signature, for example `function tag(parts: Array<string>, values: Array<string>): string`.",
+    },
+    Explanation {
+        code: "E1202",
+        text: "Every `${}` value of a tagged template has the tag's value type T, the element type of its second parameter. A generic tag takes T from the first value.\nFix: convert the value inside the `${}`, for example `${Int.toString(count)}`.",
+    },
+    Explanation {
+        code: "E1203",
+        text: "A line break ends the statement, so a template at the start of a line is not tagged by the name at the end of the line before.\nFix: write the tag and the template on one line, `const x = tag`a``, or remove the template.",
+    },
+    Explanation {
+        code: "E1210",
+        text: "Parameters with defaults come last, so a call can leave them out from the end.\nFix: give the parameter a default, or move it before the first parameter with one.",
+    },
+    Explanation {
+        code: "E1211",
+        text: "A `mutable` parameter refers to a value that the caller passes, so it cannot have a default.\nFix: remove the default.",
+    },
+    Explanation {
+        code: "E1212",
+        text: "A parameter default is a compile-time constant: a literal, a unary operator on a constant, a constructor with constant arguments, or an array of constants. It cannot read another parameter, a local, a top-level constant or a function.\nFix: write the value as a literal, or take `Option<T> = None` and compute the value in the body.",
+    },
+    Explanation {
+        code: "E1213",
+        text: "Only declared functions take parameter defaults. An arrow function parameter and a function type parameter have none.\nFix: remove the default and pass the value at each call.",
+    },
+    Explanation {
+        code: "E1214",
+        text: "A trait function and the functions of its implement blocks cannot have parameter defaults.\nFix: remove the default and pass the value at each call.",
+    },
+    Explanation {
+        code: "E1215",
+        text: "The functions of an `extern` block cannot have parameter defaults.\nFix: remove the default and pass the value at each call.",
+    },
+    Explanation {
+        code: "E1216",
+        text: "An optional parameter is written with a default, not with `?`. An arrow function parameter cannot be optional.\nFix: `name?: string` becomes `name: Option<string> = None`. In an arrow function, write `name: Option<string>`.",
+    },
+    Explanation {
+        code: "E1220",
+        text: "A distinct type takes one `requires` list of patterns joined by `&&`, after its `implements` and `derives` lists.\nFix: write it as in `distinct type Port = int derives Show requires >= 1 && <= 65535`.",
+    },
+    Explanation {
+        code: "E1221",
+        text: "Only a distinct type over an integer type or `string` can have a `requires` list.\nFix: remove the list, or base the type on an integer type or `string`.",
+    },
+    Explanation {
+        code: "E1222",
+        text: "The patterns of a distinct type's `requires` fit its base. An integer base takes comparisons with a constant bound that fits the type, and integer literals. A `string` base takes string literals only.\nFix: write patterns such as `>= 1 && <= 65535` or `\"GET\" | \"POST\"`.",
+    },
+    Explanation {
+        code: "E1223",
+        text: "`T.from(value)` is proven at compile time against the type's `requires` patterns. Nothing is checked at run time.\nFix: pass a constant that matches, check the value first with an `if`, or call `T.check(value)`, which returns an Option and tests at run time.",
+    },
+    Explanation {
+        code: "E1240",
+        text: "In a type, `uses` takes one effect, or a comma list in parentheses: `() => int uses io`, `Generator<int> uses (io, alloc)`. A `,` after the one effect ends the type, so the type can stand in a list of types or parameters. A function's own list, after its result type, is a bare comma list.\nFix: put the type's effects in parentheses, `Generator<string> uses (io, alloc)`. A function that makes a generator writes its own list after it: `(): Generator<string> uses (io, alloc) uses alloc`.",
+    },
+    Explanation {
+        code: "E1241",
+        text: "`io`, `alloc`, `unsafe` and effect variables name effects, which only a `uses` list holds; they are not types. In a list of types such as `Map<Generator<int> uses io, alloc>`, the `,` ends the generator's one effect, so `alloc` stands where a type belongs.\nFix: write the effects in parentheses, `Map<Generator<int> uses (io, alloc), int>`, or move the name into a `uses` list.",
+    },
+    Explanation {
+        code: "E1242",
+        text: "A `uses` list names each effect once, in a type and in a function's own list.\nFix: delete the repeated name: `uses (io, io)` in a type and `uses io, io` on a function both become `uses io`.",
+    },
+    Explanation {
+        code: "E1250",
+        text: "Vector operators work lane by lane, and some have no lane form. These are `<` and the other ordered comparisons, integer `/` and `%`, `<<` and `>>`, and the bit operators on float lanes.\nFix: call the std/simd function the message names, such as `Simd.shiftLeft`.",
+    },
+    Explanation {
+        code: "E1251",
+        text: "Both operands of a vector operator have the same vector type. A scalar is not a vector.\nFix: `v * 2.0` becomes `v * Simd.splat(2.0)`.",
+    },
+    Explanation {
+        code: "E1252",
+        text: "A vector is a value, so one lane cannot be assigned.\nFix: `v[i] = x` becomes `v = Simd.withLane(v, i, x)`.",
+    },
+    Explanation {
+        code: "E1253",
+        text: "An array literal for a vector gives exactly one value per lane.\nFix: give as many values as the vector has lanes, as in `const unit: F32x4 = [1.0, 0.0, 0.0, 0.0]`.",
+    },
+    Explanation {
+        code: "E1254",
+        text: "`Simd.splat` and `Simd.load` cannot tell from their arguments which vector type to build.\nFix: annotate the target, as in `const ones: F32x4 = Simd.splat(1.0)`, or pass a type argument, as in `Simd.splat<F32x4>(1.0)`.",
+    },
+    Explanation {
+        code: "E1255",
+        text: "A vector holds 16 or 32 bytes of i8 to u64, f32 or f64 lanes. `Simd.fromFixed` needs a FixedArray of known length whose element type and length make such a vector.\nFix: pass a matching FixedArray, such as `FixedArray<f32, 4>` for F32x4.",
+    },
+    Explanation {
+        code: "E1256",
+        text: "This std/simd function takes a vector, such as an F32x4, and the value passed is not one.\nFix: pass a vector, or build one with `Simd.splat`.",
+    },
+    Explanation {
+        code: "E1260",
+        text: "`Simd.shuffle` takes the lane order as a list literal of constants, one per lane, each a lane of the vector.\nFix: write it as in `Simd.shuffle(v, [3, 2, 1, 0])`.",
+    },
+    Explanation {
+        code: "E1261",
+        text: "Some std/simd functions take only some vector types: integer vectors only, or signed and float vectors only. A mask must match the vector, and a store writes into an Array of the lane type.\nFix: pass the vector, mask or array type that the message names.",
+    },
+    Explanation {
+        code: "E1270",
+        text: "`Ranges.stepped` with a step of 0 never produces a value.\nFix: use a positive step to count up, or a negative step to count down.",
+    },
+    Explanation {
+        code: "E1360",
+        text: "Regexes.checked compiles its pattern while the compiler runs, so a bad pattern is a compile error (E1053) instead of a panic. That works only where the compiler computes the value: the value of a top-level const. Anywhere else, including a function body or a use as a function value, the call would run in the program and could panic.\nFix: move the call into a top-level const, or call Regexes.compile and handle its RegexError.",
+    },
+    Explanation {
+        code: "E1410",
+        text: "Shared.update and Shared.read hold the lock while their callback runs. An async callback would give an Async whose task runs later, after the lock is released, or suspend while other threads wait for the lock.\nFix: pass a plain function, and await the work before or after the call.",
+    },
+    Explanation {
+        code: "E1411",
+        text: "An Atomic<T> uses the processor's atomic operations, which work on bool and the integer types up to 64 bits (int, i8 to i32, u8 to u64). A type parameter is not allowed either, since no bound says \"an integer type\".\nFix: use an integer type, or keep the value in a Shared from std/shared.",
+    },
+    Explanation {
+        code: "E1412",
+        text: "Atomic.add adds to an integer. An Atomic<bool> has no sum.\nFix: use Atomic.store, Atomic.exchange or Atomic.compareExchange to change a flag.",
+    },
+    Explanation {
+        code: "E1500",
+        text: "A statement after `return`, `break`, `continue`, a call to `panic` or `Process.exit`, an `if` and `else` that both leave, a `match` whose arms all leave, or a `while (true)` loop without a `break` never runs.\nFix: delete the statements from the first dead one to the end of the block, or move the code before the statement that leaves.",
+    },
+    Explanation {
+        code: "E1510",
+        text: "A `let` tells the reader that the name gets a new value later. A name that is never assigned, never changed with `+=` or `++`, and never has a field, an element or a `mutable` argument written is a `const`.\nFix: write `const` instead of `let`.",
+    },
+    Explanation {
+        code: "E1600",
+        text: "`--target` takes a name from the target table.\nFix: use one of the names in the message. `narrac targets` prints them.",
+    },
+    Explanation {
+        code: "E1601",
+        text: "The sanitizer runtimes do not link into a build for another target.\nFix: build without `-sanitize`, or build on the target itself.",
+    },
+    Explanation {
+        code: "E1660",
+        text: "A C file named by `from \"./file.c\"` or listed in `[c] sources` is not in the package folder, or a file named by `from \"<package>/<path>\"` is not in the C package.\nFix: create the file, or correct the path.",
+    },
+    Explanation {
+        code: "E1661",
+        text: "A C path of a package (`from \"./file.c\"`, `from \"<package>/<path>\"`, or `sources` and `include` in `[c]`) points outside the package folder, or outside the upstream checkout of a C package, through `..` or an absolute path.\nFix: keep the C files and folders inside the package.",
+    },
+    Explanation {
+        code: "E1662",
+        text: "The C compiler rejected a C file of a package. The message shows the first error line of the compiler.\nFix: correct the C file, then build again.",
+    },
+    Explanation {
+        code: "E1663",
+        text: "A `from \"<package>/<path>\"` names a file of a C package, but the package that writes it does not list that package in `[dependencies]`.\nFix: add the C package to `[dependencies]` of the package with the extern block.",
+    },
+    Explanation {
+        code: "E1664",
+        text: "A `from \"<package>/<path>\"` names a package that has no `[c]` table, so it has no C files to bind.\nFix: name a C package, a package whose `narra.toml` has a `[c]` table.",
+    },
+    Explanation {
+        code: "E1665",
+        text: "`git` and `tag` in `[c]` fetch the C files from an upstream repository. Only a package fetched as a dependency can have them: the package being built, and the members of a workspace, are not fetched.\nFix: remove `git` and `tag`, or build the package as a dependency of another one.",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use nox_syntax::fixes::{create_edit, create_fix};
+
+    use super::*;
+
+    #[test]
+    fn code_rows_and_explanations_are_ordered() {
+        for row in CODE_ROWS {
+            assert!(!row.format.is_empty(), "empty format for {}", row.code);
+        }
+        for pair in CODE_ROWS.windows(2) {
+            assert!(
+                pair[0].code <= pair[1].code,
+                "CODE_ROWS out of order: {} > {}",
+                pair[0].code,
+                pair[1].code
+            );
+        }
+        for entry in EXPLANATIONS {
+            assert!(
+                is_known_code(entry.code),
+                "unknown explanation code {}",
+                entry.code
+            );
+        }
+        for pair in EXPLANATIONS.windows(2) {
+            assert!(
+                pair[0].code < pair[1].code,
+                "EXPLANATIONS out of order or duplicate: {} >= {}",
+                pair[0].code,
+                pair[1].code
+            );
+        }
+    }
+
+    #[test]
+    fn write_diagnostic_json_formats_fixes_and_escapes() {
+        assert_eq!(
+            write_diagnostic_json(
+                "src/main.nra",
+                Pos { line: 1, column: 2 },
+                "E0001",
+                "bad",
+                &[],
+            ),
+            r#"{"code":"E0001","severity":"error","message":"bad","file":"src/main.nra","range":{"start":[1,2],"end":[1,2]},"fixes":[]}"#
+        );
+
+        let fixes = [
+            create_fix(
+                "use \"==\"",
+                vec![
+                    create_edit(Pos { line: 2, column: 5 }, Pos { line: 2, column: 8 }, "=="),
+                    create_edit(Pos { line: 2, column: 1 }, Pos { line: 2, column: 1 }, "("),
+                ],
+            ),
+            create_fix("remove", vec![]),
+        ];
+        let json = write_diagnostic_json(
+            "src/a\\b.nra",
+            Pos { line: 2, column: 5 },
+            "E0033",
+            "line1\n\x07line2",
+            &fixes,
+        );
+        assert_eq!(
+            json,
+            r#"{"code":"E0033","severity":"error","message":"line1\n\u0007line2","file":"src/a\\b.nra","range":{"start":[2,5],"end":[2,5]},"fixes":[{"title":"use \"==\"","edits":[{"file":"src/a\\b.nra","range":{"start":[2,5],"end":[2,8]},"text":"=="},{"file":"src/a\\b.nra","range":{"start":[2,1],"end":[2,1]},"text":"("}]},{"title":"remove","edits":[]}]}"#
+        );
+    }
+
+    #[test]
+    fn narrac_explain_list_and_cases_match() {
+        if Command::new("narrac").arg("--version").output().is_err() {
+            println!("diagnostics: skipped (narrac not on PATH)");
+            return;
+        }
+        let list_out = Command::new("narrac")
+            .args(["explain", "--list", "--json"])
+            .output()
+            .expect("run narrac explain --list --json");
+        assert!(
+            list_out.status.success(),
+            "narrac explain --list --json failed"
+        );
+        let want_list = String::from_utf8(list_out.stdout).expect("utf-8");
+        assert_eq!(write_code_list_json(), want_list);
+
+        for input in ["E0001", "e0001", "E0030", "E0991", "E1665", "E9999", ""] {
+            let out = Command::new("narrac")
+                .args(["explain", input])
+                .output()
+                .expect("run narrac explain");
+            if out.status.success() {
+                let want = String::from_utf8(out.stdout).expect("utf-8");
+                let got = explain_code(input).expect("known code");
+                assert_eq!(got, want, "explain mismatch for {input:?}");
+            } else {
+                let want = String::from_utf8(out.stderr).expect("utf-8");
+                let err = explain_code(input).expect_err("unknown code");
+                assert_eq!(format!("{err}\n"), want, "error mismatch for {input:?}");
+            }
+        }
+    }
+}

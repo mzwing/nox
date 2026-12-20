@@ -1,0 +1,15 @@
+root UNIMUSIC_ROOT
+check app
+options {"nativeDiagnostics": true}
+
+cold start -> diagnostics: start; open app/src/core/catalog.nra; diagnostics app/src/core/catalog.nra
+warm restart -> diagnostics: start; open app/src/core/catalog.nra; diagnostics app/src/core/catalog.nra
+initialize: start
+first definition after didOpen: open app/src/core/catalog.nra; definition app/src/core/catalog.nra 27:17
+repeated definition x20: definition app/src/core/catalog.nra 27:17
+repeated hover x20: hover app/src/core/catalog.nra 27:17
+repeated references x20: references app/src/core/catalog.nra 27:17
+cmd-hover burst x3: burst 10 hover app/src/core/catalog.nra 27:17
+body-only edit -> diagnostics x6: change app/src/core/catalog.nra 174:0 "  const _bench = 0\n"; diagnostics app/src/core/catalog.nra
+open urls.nra: open app/src/urls.nra; diagnostics app/src/urls.nra
+signature edit -> diagnostics x6: change app/src/urls.nra 8:0 "export function _benchSig(): int { return 0 }\n"; diagnostics app/src/urls.nra

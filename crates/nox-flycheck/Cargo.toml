@@ -1,0 +1,19 @@
+[package]
+name = "nox-flycheck"
+description = "Background `narrac check --json` runner"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+crossbeam-channel.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+xxhash-rust.workspace = true
+
+[lints]
+workspace = true

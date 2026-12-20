@@ -1,0 +1,26 @@
+[package]
+name = "nox-ide"
+description = "Narra IDE features: hover, navigation, symbols and more"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+lsp-types.workspace = true
+nox-check.workspace = true
+nox-db.workspace = true
+nox-fmt.workspace = true
+nox-lint.workspace = true
+nox-project.workspace = true
+nox-syntax.workspace = true
+rustc-hash.workspace = true
+smol_str.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

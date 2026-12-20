@@ -1,0 +1,20 @@
+[package]
+name = "nox-db"
+description = "Incremental analysis host and snapshots for Narra"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+nox-check.workspace = true
+nox-lint.workspace = true
+nox-project.workspace = true
+nox-syntax.workspace = true
+rustc-hash.workspace = true
+xxhash-rust.workspace = true
+
+[lints]
+workspace = true

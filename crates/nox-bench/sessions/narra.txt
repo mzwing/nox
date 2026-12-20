@@ -1,0 +1,15 @@
+root NARRA_SRC
+check selfhost
+options {"nativeDiagnostics": true}
+
+cold start -> diagnostics: start; open selfhost/src/tools/lspserver.nra; diagnostics selfhost/src/tools/lspserver.nra
+warm restart -> diagnostics: start; open selfhost/src/tools/lspserver.nra; diagnostics selfhost/src/tools/lspserver.nra
+initialize: start
+first definition after didOpen: open selfhost/src/tools/lspserver.nra; definition selfhost/src/tools/lspserver.nra 457:41
+repeated definition x10: definition selfhost/src/tools/lspserver.nra 457:41
+repeated hover x10: hover selfhost/src/tools/lspserver.nra 457:41
+repeated references x10: references selfhost/src/tools/lspserver.nra 457:41
+cmd-hover burst x2: burst 10 hover selfhost/src/tools/lspserver.nra 457:41
+open lspcache.nra: open selfhost/src/tools/lspcache.nra; diagnostics selfhost/src/tools/lspcache.nra
+body-only edit -> diagnostics x6: change selfhost/src/tools/lspcache.nra 494:0 "  const _bench = 0\n"; diagnostics selfhost/src/tools/lspcache.nra
+signature edit -> diagnostics x6: change selfhost/src/tools/lspcache.nra 108:0 "export function _benchSig(): int { return 0 }\n"; diagnostics selfhost/src/tools/lspcache.nra

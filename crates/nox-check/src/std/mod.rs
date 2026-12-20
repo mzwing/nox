@@ -1,0 +1,37 @@
+//! Standard library registry, type lookup and call checks
+
+pub mod builtins;
+pub(crate) mod calls;
+mod stdarray;
+mod stdasync;
+mod stdasyncio;
+mod stdbox;
+mod stdbytes;
+mod stdchar;
+pub(crate) mod stdcheckhelp;
+pub(crate) mod stdcopy;
+mod stdenv;
+mod stdf32;
+mod stdfloat;
+mod stdfs;
+mod stdint;
+mod stdinternal;
+mod stdio;
+pub mod stdlib;
+mod stdmap;
+mod stdpath;
+mod stdprelude;
+mod stdprocess;
+mod stdptr;
+mod stdrange;
+pub(crate) mod stdregex;
+mod stdresult;
+mod stdsignal;
+mod stdsimd;
+mod stdsized;
+mod stdsources;
+mod stdstring;
+mod stdtest;
+mod stdthread;
+pub(crate) mod stdtypes;
+pub(crate) mod stdvalues;
