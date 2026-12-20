@@ -5,6 +5,19 @@ use std::borrow::Cow;
 /// Formats an `io::Error` without Rust's trailing ` (os error N)` suffix, matching `strerror`
 #[must_use]
 pub(crate) fn format_io_error(error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+
+    const POSIX_ERRORS: &[(ErrorKind, &str)] = &[
+        (ErrorKind::NotFound, "No such file or directory"),
+        (ErrorKind::PermissionDenied, "Permission denied"),
+        (ErrorKind::AlreadyExists, "File exists"),
+        (ErrorKind::IsADirectory, "Is a directory"),
+        (ErrorKind::NotADirectory, "Not a directory"),
+    ];
+    let kind = error.kind();
+    if let Some(&(_, message)) = POSIX_ERRORS.iter().find(|&&(k, _)| k == kind) {
+        return message.to_owned();
+    }
     let text = error.to_string();
     if let Some(code) = error.raw_os_error() {
         let suffix = format!(" (os error {code})");
