@@ -37,17 +37,12 @@ jobs:
         uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
-            extra-substituters = https://nix-cache.service.mzwing.eu.org
-            extra-trusted-public-keys = nix-cache.service.mzwing.eu.org-1:ZI+74ziFu8O5j5jSAz45VTPo09uLYH7O8F2dBYBQYsk=
-
-      - name: Use the devenv cache
-        uses: cachix/cachix-action@v18
-        with:
-          name: devenv
+            extra-substituters = https://nix-cache.service.mzwing.eu.org https://devenv.cachix.org
+            extra-trusted-public-keys = nix-cache.service.mzwing.eu.org-1:ZI+74ziFu8O5j5jSAz45VTPo09uLYH7O8F2dBYBQYsk= devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
 
       - name: Install devenv
         shell: bash
-        run: nix profile add nixpkgs#devenv
+        run: nix profile add github:cachix/devenv/latest
 
       - name: Cache Cargo
         uses: actions/cache@v6

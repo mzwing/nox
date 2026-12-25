@@ -17,7 +17,7 @@
       "rust-src"
     ];
     cranelift.enable = pkgs.stdenv.hostPlatform.isLinux;
-    wild.enable = pkgs.stdenv.hostPlatform.isLinux;
+    mold.enable = pkgs.stdenv.hostPlatform.isLinux;
   };
 
   git-hooks.hooks = {
@@ -33,9 +33,11 @@
     inputs.nur-packages.packages.${pkgs.stdenv.hostPlatform.system}.narra
     pkgs.actionlint
     pkgs.alejandra
+    pkgs.cargo-nextest
     pkgs.cargo-pretty
     pkgs.crate2nix
     pkgs.deadnix
+    pkgs.sccache
     pkgs.shellcheck
     pkgs.shfmt
     pkgs.statix
@@ -57,6 +59,8 @@
 
   enterTest = ''
     rustc --version
+    cargo nextest --version
+    sccache --version
     rust-analyzer --version
     narrac --version
     test -d "$NARRA_SRC/testdata"
